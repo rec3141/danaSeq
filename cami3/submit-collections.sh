@@ -31,8 +31,9 @@ for coll in "${names[@]}"; do
         g=$(sbatch --parsable --job-name="cmag-$coll" --time=3-00:00:00 --nodes=1 --ntasks=1 \
             --cpus-per-task=192 --mem=0 "${BIG[@]}" --dependency=afterok:$d collection.sh mag "$coll" "$MODE")
     else
+        # 64 cores exceed grex's default partitions, so binning also goes to the big nodes.
         g=$(sbatch --parsable --job-name="cmag-$coll" --time=2-00:00:00 --cpus-per-task=64 --mem=250G \
-            --dependency=afterok:$d collection.sh mag "$coll" "$MODE")
+            "${BIG[@]}" --dependency=afterok:$d collection.sh mag "$coll" "$MODE")
     fi
     line=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$coll" "$MODE" "$p" "$m" "$d" "$g" "$CLUSTER")
     echo "$line" | tee -a logs/collections.tsv
