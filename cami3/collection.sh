@@ -151,7 +151,9 @@ depths)
     echo "depths: $COLS sample columns, $ROWS contigs" ;;
 tnf)
     # Same table as nanopore_assembly's CALCULATE_TNF.
-    run tetramer_freqs -f "$FASTA" -min 0 -max 999999999 -o "$D/assembly/tnf.tsv.part"
+    [ -s "$FASTA" ] || { echo "[ERROR] $FASTA missing" >&2; exit 1; }
+    # /pipeline/bin is on PATH only under Nextflow, not under a plain singularity exec.
+    run /pipeline/bin/tetramer_freqs -f "$FASTA" -min 0 -max 999999999 -o "$D/assembly/tnf.tsv.part"
     [ -s "$D/assembly/tnf.tsv.part" ] || { echo "[ERROR] tetramer_freqs produced empty output" >&2; exit 1; }
     mv "$D/assembly/tnf.tsv.part" "$D/assembly/tnf.tsv"
     echo "tnf: $(wc -l < "$D/assembly/tnf.tsv") rows" ;;
