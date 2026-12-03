@@ -3,7 +3,8 @@
 # named CAMI III contig collection of the full dataset (see collection.sh).
 #   ./submit-collections.sh MODE COLLECTION...      MODE: binning | kitchen
 #   ./submit-collections.sh MODE @list.txt          one collection name per line
-# Needs the reads staged by prep-reads.sh full (input_long/, input_short/).
+# Needs the reads staged by prep-reads.sh full (input_long/, input_short/). Set
+# AFTER=<jobid> to make each chain's map step wait for that job (e.g. the staging array).
 # Prints one line per collection with its job IDs and appends it to logs/collections.tsv.
 set -euo pipefail
 MODE=$1; shift
@@ -23,7 +24,7 @@ for coll in "${names[@]}"; do
     p=$(sbatch --parsable --job-name="cprep-$coll" --time=0-02:00:00 --cpus-per-task=1 --mem=16G \
         collection.sh prep "$coll" "$MODE")
     m=$(sbatch --parsable --job-name="cmap-$coll" --time=0-12:00:00 --cpus-per-task=32 --mem=64G \
-        --array=0-$last --dependency=afterok:$p collection.sh map "$coll" "$MODE")
+        --array=0-$last --dependency=afterok:$p${AFTER:+:$AFTER} collection.sh map "$coll" "$MODE")
     d=$(sbatch --parsable --job-name="cdep-$coll" --time=0-12:00:00 --cpus-per-task=32 --mem=64G \
         --dependency=afterok:$m collection.sh depths "$coll" "$MODE")
     if [ "$MODE" = kitchen ]; then
