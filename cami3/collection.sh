@@ -108,26 +108,35 @@ depths)
         [ -e "$D/mapping/.${t}_sample_$n.done" ] || { echo "[ERROR] $t sample $n is not mapped" >&2; exit 1; }
     done < "$D/mapping/tasks.txt"
     for t in $TYPES; do
+        # BAMs in tasks.txt order (numeric sample order); stray BAMs are ignored.
+        bams=$(awk -v t="$t" -v d="$D/mapping" '$1==t {printf "%s/%s_sample_%s.sorted.bam ", d, t, $2}' "$D/mapping/tasks.txt")
         if [ "$t" = long ]; then
-            run bash -o pipefail -c "coverm contig -b $D/mapping/long_sample_*.sorted.bam --methods length mean variance \
+            run bash -o pipefail -c "coverm contig -b $bams --methods length mean variance \
                 --min-read-percent-identity 80 --min-read-aligned-percent 0 --min-covered-fraction 0 \
                 --contig-end-exclusion 75 --threads $SLURM_CPUS_PER_TASK | /pipeline/bin/jgi_depth_table.awk" \
                 > "$D/mapping/depths_long.txt"
         else
-            run jgi_summarize_bam_contig_depths --outputDepth "$D/mapping/depths_short.txt" "$D"/mapping/short_sample_*.sorted.bam
+            run jgi_summarize_bam_contig_depths --outputDepth "$D/mapping/depths_short.raw" $bams
+            # jgi names columns <bam>.sorted / .sorted-var; the viz preprocessor
+            # (and jgi_depth_table.awk) use .sorted.bam / .sorted.bam-var.
+            awk -F'\t' -v OFS='\t' 'NR==1 { for (i = 4; i <= NF; i++) { sub(/\.sorted$/, ".sorted.bam", $i); sub(/\.sorted-var$/, ".sorted.bam-var", $i) } } 1' \
+                "$D/mapping/depths_short.raw" > "$D/mapping/depths_short.txt"
+            rm -f "$D/mapping/depths_short.raw"
         fi
     done
     if [ "$TYPES" = "short long" ]; then
-        # Join on contig name (both tables list contigs in assembly order); the
-        # total is the sum of the two totals, then every per-sample column.
+        # Join on contig name (both tables list contigs in assembly order).
+        # jgi's totalAvgDepth is a sum over samples and jgi_depth_table.awk's a
+        # mean, so the joined total is recomputed as the mean of every
+        # per-sample depth column, short and long, on one scale.
         paste "$D/mapping/depths_short.txt" <(cut -f1,3- "$D/mapping/depths_long.txt") | awk -F'\t' -v OFS='\t' '
             NR==1 { for (i = 4; i <= NF; i++) if ($i == "contigName") { split_at = i; break } }
             { if ($1 != $split_at) { print "[ERROR] row " NR ": " $1 " vs " $split_at > "/dev/stderr"; exit 3 }
-              tot = (NR == 1) ? "totalAvgDepth" : $3 + $(split_at + 1)
-              line = $1 OFS $2 OFS tot
-              for (i = 4; i < split_at; i++) line = line OFS $i
-              for (i = split_at + 2; i <= NF; i++) line = line OFS $i
-              print line }' > "$D/mapping/depths.txt.part"
+              sum = 0; n = 0; rest = ""
+              for (i = 4; i < split_at; i++) { rest = rest OFS $i; if ((i - 4) % 2 == 0) { sum += $i; n++ } }
+              for (i = split_at + 2; i <= NF; i++) { rest = rest OFS $i; if ((i - split_at - 2) % 2 == 0) { sum += $i; n++ } }
+              tot = (NR == 1) ? "totalAvgDepth" : sum / n
+              print $1 OFS $2 OFS tot rest }' > "$D/mapping/depths.txt.part"
     else
         cp "$D/mapping/depths_$TYPES.txt" "$D/mapping/depths.txt.part"
     fi
@@ -149,7 +158,8 @@ mag)
         # Binning, consensus and CheckM2 only (Eric, 254323758106087424).
         FLAGS=(--annotator none --run_ecossdb false
                --run_semibin true --run_maxbin true --run_lorbin true --run_comebin true
-               --run_vamb true --run_binette true --run_magscot true)
+               --run_vamb true --run_binette true --run_magscot true
+               --medium_cpus 32 --medium_memory "96 GB")
     fi
     mkdir -p "$D/launch" && cd "$D/launch"
     "$GENICE/danaSeq/mag_analysis/run-mag-analysis.sh" --container \
@@ -157,8 +167,12 @@ mag)
         --outdir "$D/mag" --db_dir "$DB" "${WORKDIR[@]}" \
         --binning_cpus 32 --binning_memory "160 GB" "${FLAGS[@]}" && rc=0 || rc=$?
     # A finished binning-only run keeps its outputs and drops the Nextflow work
-    # dir, which holds most of its files (grex /project inode quota).
-    if [ "$rc" -eq 0 ] && [ "$MODE" = binning ] && [ "$CLUSTER" = grex ]; then rm -rf "$D/work"; fi
+    # dir, which holds most of its files (grex /project inode quota). Tasks that
+    # fail are ignored by the pipeline (errorStrategy ignore), so the work dir is
+    # kept whenever the trace records any failed task, for its .command.err files.
+    failed=$(cat "$D"/mag/pipeline_info/trace*.txt 2>/dev/null | grep -c -w FAILED || true)
+    echo "[INFO] failed tasks in trace: $failed"
+    if [ "$rc" -eq 0 ] && [ "$failed" -eq 0 ] && [ "$MODE" = binning ] && [ "$CLUSTER" = grex ]; then rm -rf "$D/work"; fi
     exit "$rc" ;;
 *) echo "step must be prep, map, depths or mag" >&2; exit 1 ;;
 esac

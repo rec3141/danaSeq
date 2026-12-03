@@ -84,9 +84,12 @@ depths)
             > "$A/mapping/depths.txt.part"
     else
         # The illumina_assembly recipe: jgi_summarize_bam_contig_depths at its default identity.
-        run jgi_summarize_bam_contig_depths --outputDepth "$A/mapping/depths.txt.part" "$A"/mapping/sample_*.sorted.bam
+        run jgi_summarize_bam_contig_depths --outputDepth "$A/mapping/depths.raw" "$A"/mapping/sample_*.sorted.bam
+        # jgi names columns <bam>.sorted / .sorted-var; the viz preprocessor uses
+        # .sorted.bam / .sorted.bam-var, as jgi_depth_table.awk writes.
+        awk -F'\t' -v OFS='\t' 'NR==1 { for (i = 4; i <= NF; i++) { sub(/\.sorted$/, ".sorted.bam", $i); sub(/\.sorted-var$/, ".sorted.bam-var", $i) } } 1' \
+            "$A/mapping/depths.raw" > "$A/mapping/depths.txt.part" && rm -f "$A/mapping/depths.raw"
     fi
-    # jgi_summarize names columns sample_N.sorted (no .bam); the CoverM converter keeps .bam.
     COLS=$(head -1 "$A/mapping/depths.txt.part" | tr '\t' '\n' | grep -cE 'sorted(\.bam)?$' || true)
     if [ "$COLS" -ne $(( LAST + 1 )) ]; then echo "[ERROR] depths has $COLS sample columns, expected $(( LAST + 1 ))" >&2; exit 1; fi
     mv "$A/mapping/depths.txt.part" "$A/mapping/depths.txt"
