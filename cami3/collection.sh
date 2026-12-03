@@ -1,0 +1,164 @@
+#!/bin/bash
+# Bin one CAMI III contig collection (one provided assembly) on fir or grex.
+# Every collection is its own run: its own mapping, depth table, outputs and
+# submission block. Nothing is merged across collections.
+#
+#   collection.sh STEP COLLECTION [MODE]
+#     STEP        prep | map | depths | mag
+#     COLLECTION  assembly basename (file name minus .fasta.gz), e.g.
+#                 cami3_human_gut_long_read_flye_sample_3
+#     MODE        binning (default) or kitchen (mag_analysis --all, with viz)
+# submit-collections.sh chains the steps for a list of collections.
+#
+# Reads mapped for depth:
+#   pooled       all 36 samples
+#   per-patient  the four samples named in the collection
+#   per-sample   the four samples of the same subject (sample_subject_mapping.tsv,
+#                which lists each sample twice; lookups take the first row)
+# Read type follows the collection: short_read -> short, long_read -> long,
+# hybrid -> both, each mapped and summarised with its own recipe (as map-gsa.sh)
+# and the two depth tables joined column-wise.
+# Layout: $C/coll/<collection>/{assembly,mapping,mag,work}.
+#SBATCH --account=def-rec3141
+#SBATCH --output=logs/%x-%A_%a.out
+#SBATCH --error=logs/%x-%A_%a.err
+set -euo pipefail
+STEP=$1 COLL=$2 MODE=${3:-binning}
+. "${SLURM_SUBMIT_DIR:-$(dirname "$0")}/cluster.sh"
+C=$BASE/full
+D=$C/coll/$COLL
+MAPTSV=$C/cami3__human-gut-challenge/sample_subject_mapping.tsv
+SIF=$GENICE/danaSeq/nanopore_assembly/.danaseq-nanopore-assembly.sif
+case "$MODE" in binning|kitchen) ;; *) echo "mode must be binning or kitchen" >&2; exit 1 ;; esac
+
+case "$COLL" in
+    *_gsa*)        FAM=gsa ;;
+    *_megahit*)    FAM=megahit_1.2.9 ;;
+    *_metaspades*) FAM=metaspades_4.3.0 ;;
+    *_flye*)       FAM=flye_2.9.6 ;;
+    *) echo "[ERROR] cannot tell the assembler of $COLL" >&2; exit 1 ;;
+esac
+SRC=$C/$FAM/$COLL.fasta.gz
+case "$COLL" in
+    *_short_read_*) TYPES="short" ;;
+    *_long_read_*)  TYPES="long" ;;
+    *_hybrid_*)     TYPES="short long" ;;
+    *) echo "[ERROR] cannot tell the read type of $COLL" >&2; exit 1 ;;
+esac
+
+samples() {  # sample numbers whose reads map to this collection, one per line
+    case "$COLL" in
+        *_pooled_*) seq 0 35 ;;
+        *_patient_*) echo "$COLL" | sed -E 's/.*_samples_[a-z]+_([0-9_]+)_patient_[0-9]+$/\1/' | tr _ '\n' ;;
+        *_sample_*)
+            local n=${COLL##*_sample_} subj
+            subj=$(awk -F'\t' -v s="sample_$n" '$1==s {print $2; exit}' "$MAPTSV")
+            [ -n "$subj" ] || { echo "[ERROR] sample_$n not in $MAPTSV" >&2; exit 1; }
+            awk -F'\t' -v t="$subj" '$2==t {sub("sample_","",$1); print $1}' "$MAPTSV" | sort -nu ;;
+        *) echo "[ERROR] cannot tell the scope of $COLL" >&2; exit 1 ;;
+    esac
+}
+tasks() {  # one "type sample" line per mapping task; the array index selects a line
+    local t s
+    for t in $TYPES; do for s in $(samples); do echo "$t $s"; done; done
+}
+
+container_setup
+T=${SLURM_TMPDIR:-/tmp}
+run() { cexec "$SIF" "$@"; }
+mkdir -p "$D/assembly" "$D/mapping"
+FASTA=$D/assembly/assembly.fasta
+
+case "$STEP" in
+prep)
+    [ -s "$SRC" ] || { echo "[ERROR] $SRC missing" >&2; exit 1; }
+    if [ ! -s "$FASTA" ]; then
+        gzip -dc "$SRC" > "$FASTA.part" && mv "$FASTA.part" "$FASTA"
+    fi
+    tasks > "$D/mapping/tasks.txt"
+    echo "$COLL: $(grep -c '^>' "$FASTA") contigs; $(wc -l < "$D/mapping/tasks.txt") mapping tasks:"
+    tr '\n' ',' < "$D/mapping/tasks.txt"; echo ;;
+map)
+    I=${SLURM_ARRAY_TASK_ID:?run as an array job}
+    read -r TYPE N < <(sed -n "$((I + 1))p" "$D/mapping/tasks.txt")
+    [ -n "${N:-}" ] || { echo "[ERROR] no task $I in tasks.txt" >&2; exit 1; }
+    out=$D/mapping/${TYPE}_sample_$N.sorted.bam
+    done_mark=$D/mapping/.${TYPE}_sample_$N.done
+    if [ -e "$done_mark" ]; then echo "$TYPE sample $N already mapped"; exit 0; fi
+    if [ "$TYPE" = long ]; then PRESET=map-ont; reads="$C/input_long/sample_$N.fq.gz"
+    else PRESET=sr; reads="$C/input_short/sample_${N}_R1_001.fastq.gz $C/input_short/sample_${N}_R2_001.fastq.gz"; fi
+    MM=$(( SLURM_CPUS_PER_TASK - 4 )); [ "$MM" -lt 1 ] && MM=1
+    # Same checks as map-gsa.sh: pipefail inside the container, @SQ count equal
+    # to the reference, a nonzero alignment count, and a .done marker last.
+    run bash -o pipefail -c "minimap2 -a -x $PRESET --secondary=no -t $MM --split-prefix $T/split_$N \
+        $FASTA $reads \
+        | samtools view -u -F 0x104 - | samtools sort -@ 4 -m 2G -T $T/sort_$N -o $T/s.bam -"
+    run samtools index "$T/s.bam"
+    REF=$(grep -c '^>' "$FASTA")
+    SQ=$(run samtools view -H "$T/s.bam" | grep -c '^@SQ' || true)
+    ALN=$(run samtools view -c "$T/s.bam")
+    echo "$TYPE sample $N: reference contigs $REF, BAM @SQ $SQ, alignments $ALN"
+    if [ "$SQ" -ne "$REF" ] || [ "$ALN" -eq 0 ]; then echo "[ERROR] BAM does not match the reference or is empty" >&2; exit 1; fi
+    cp "$T/s.bam" "$out.part"; cp "$T/s.bam.bai" "$out.bai.part"
+    run samtools quickcheck "$out.part"
+    mv "$out.part" "$out"; mv "$out.bai.part" "$out.bai"
+    touch "$done_mark" ;;
+depths)
+    while read -r t n; do
+        [ -e "$D/mapping/.${t}_sample_$n.done" ] || { echo "[ERROR] $t sample $n is not mapped" >&2; exit 1; }
+    done < "$D/mapping/tasks.txt"
+    for t in $TYPES; do
+        if [ "$t" = long ]; then
+            run bash -o pipefail -c "coverm contig -b $D/mapping/long_sample_*.sorted.bam --methods length mean variance \
+                --min-read-percent-identity 80 --min-read-aligned-percent 0 --min-covered-fraction 0 \
+                --contig-end-exclusion 75 --threads $SLURM_CPUS_PER_TASK | /pipeline/bin/jgi_depth_table.awk" \
+                > "$D/mapping/depths_long.txt"
+        else
+            run jgi_summarize_bam_contig_depths --outputDepth "$D/mapping/depths_short.txt" "$D"/mapping/short_sample_*.sorted.bam
+        fi
+    done
+    if [ "$TYPES" = "short long" ]; then
+        # Join on contig name (both tables list contigs in assembly order); the
+        # total is the sum of the two totals, then every per-sample column.
+        paste "$D/mapping/depths_short.txt" <(cut -f1,3- "$D/mapping/depths_long.txt") | awk -F'\t' -v OFS='\t' '
+            NR==1 { for (i = 4; i <= NF; i++) if ($i == "contigName") { split_at = i; break } }
+            { if ($1 != $split_at) { print "[ERROR] row " NR ": " $1 " vs " $split_at > "/dev/stderr"; exit 3 }
+              tot = (NR == 1) ? "totalAvgDepth" : $3 + $(split_at + 1)
+              line = $1 OFS $2 OFS tot
+              for (i = 4; i < split_at; i++) line = line OFS $i
+              for (i = split_at + 2; i <= NF; i++) line = line OFS $i
+              print line }' > "$D/mapping/depths.txt.part"
+    else
+        cp "$D/mapping/depths_$TYPES.txt" "$D/mapping/depths.txt.part"
+    fi
+    COLS=$(head -1 "$D/mapping/depths.txt.part" | tr '\t' '\n' | grep -cE 'sorted(\.bam)?$' || true)
+    WANT=$(wc -l < "$D/mapping/tasks.txt")
+    if [ "$COLS" -ne "$WANT" ]; then echo "[ERROR] depths has $COLS sample columns, expected $WANT" >&2; exit 1; fi
+    ROWS=$(( $(wc -l < "$D/mapping/depths.txt.part") - 1 ))
+    if [ "$ROWS" -ne "$(grep -c '^>' "$FASTA")" ]; then echo "[ERROR] depths has $ROWS contigs, assembly has $(grep -c '^>' "$FASTA")" >&2; exit 1; fi
+    mv "$D/mapping/depths.txt.part" "$D/mapping/depths.txt"
+    echo "depths: $COLS sample columns, $ROWS contigs" ;;
+mag)
+    [ -s "$D/mapping/depths.txt" ] || { echo "[ERROR] depths.txt missing" >&2; exit 1; }
+    export NXF_SYNTAX_PARSER=v1 OPENBLAS_NUM_THREADS=64
+    WORKDIR=(); [ "$CLUSTER" = grex ] && WORKDIR=(--workdir "$D/work")
+    if [ "$MODE" = kitchen ]; then
+        FLAGS=(--all --run_integronfinder false
+               --bakta_cpus 64 --bakta_memory "300 GB" --medium_cpus 32 --medium_memory "96 GB")
+    else
+        # Binning, consensus and CheckM2 only (Eric, 254323758106087424).
+        FLAGS=(--annotator none --run_ecossdb false
+               --run_semibin true --run_maxbin true --run_lorbin true --run_comebin true
+               --run_vamb true --run_binette true --run_magscot true)
+    fi
+    mkdir -p "$D/launch" && cd "$D/launch"
+    "$GENICE/danaSeq/mag_analysis/run-mag-analysis.sh" --container \
+        --assembly "$FASTA" --depths "$D/mapping/depths.txt" --bam_dir "$D/mapping/" \
+        --outdir "$D/mag" --db_dir "$DB" "${WORKDIR[@]}" \
+        --binning_cpus 32 --binning_memory "160 GB" "${FLAGS[@]}" && rc=0 || rc=$?
+    # A finished binning-only run keeps its outputs and drops the Nextflow work
+    # dir, which holds most of its files (grex /project inode quota).
+    if [ "$rc" -eq 0 ] && [ "$MODE" = binning ] && [ "$CLUSTER" = grex ]; then rm -rf "$D/work"; fi
+    exit "$rc" ;;
+*) echo "step must be prep, map, depths or mag" >&2; exit 1 ;;
+esac
