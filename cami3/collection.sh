@@ -4,7 +4,7 @@
 # submission block. Nothing is merged across collections.
 #
 #   collection.sh STEP COLLECTION [MODE]
-#     STEP        prep | map | depths | mag
+#     STEP        prep | map | depths | tnf | mag
 #     COLLECTION  assembly basename (file name minus .fasta.gz), e.g.
 #                 cami3_human_gut_long_read_flye_sample_3
 #     MODE        binning (default) or kitchen (mag_analysis --all, with viz)
@@ -19,6 +19,8 @@
 # hybrid -> both, each mapped and summarised with its own recipe (as map-gsa.sh)
 # and the two depth tables joined column-wise.
 # Layout: $C/coll/<collection>/{assembly,mapping,mag,work}.
+# Kitchen mode also needs assembly/tnf.tsv (step tnf): the viz contig explorer is
+# built from it, and mag_analysis only stages it when given --tnf.
 #SBATCH --account=def-rec3141
 #SBATCH --output=logs/%x-%A_%a.out
 #SBATCH --error=logs/%x-%A_%a.err
@@ -147,12 +149,19 @@ depths)
     if [ "$ROWS" -ne "$(grep -c '^>' "$FASTA")" ]; then echo "[ERROR] depths has $ROWS contigs, assembly has $(grep -c '^>' "$FASTA")" >&2; exit 1; fi
     mv "$D/mapping/depths.txt.part" "$D/mapping/depths.txt"
     echo "depths: $COLS sample columns, $ROWS contigs" ;;
+tnf)
+    # Same table as nanopore_assembly's CALCULATE_TNF.
+    run tetramer_freqs -f "$FASTA" -min 0 -max 999999999 -o "$D/assembly/tnf.tsv.part"
+    [ -s "$D/assembly/tnf.tsv.part" ] || { echo "[ERROR] tetramer_freqs produced empty output" >&2; exit 1; }
+    mv "$D/assembly/tnf.tsv.part" "$D/assembly/tnf.tsv"
+    echo "tnf: $(wc -l < "$D/assembly/tnf.tsv") rows" ;;
 mag)
     [ -s "$D/mapping/depths.txt" ] || { echo "[ERROR] depths.txt missing" >&2; exit 1; }
     export NXF_SYNTAX_PARSER=v1 OPENBLAS_NUM_THREADS=64
     WORKDIR=(); [ "$CLUSTER" = grex ] && WORKDIR=(--workdir "$D/work")
     if [ "$MODE" = kitchen ]; then
-        FLAGS=(--all --run_integronfinder false
+        [ -s "$D/assembly/tnf.tsv" ] || { echo "[ERROR] kitchen mode needs assembly/tnf.tsv (run step tnf)" >&2; exit 1; }
+        FLAGS=(--all --run_integronfinder false --tnf "$D/assembly/tnf.tsv"
                --bakta_cpus 64 --bakta_memory "300 GB" --medium_cpus 32 --medium_memory "96 GB")
     else
         # Binning, consensus and CheckM2 only (Eric, 254323758106087424).
@@ -174,5 +183,5 @@ mag)
     echo "[INFO] failed tasks in trace: $failed"
     if [ "$rc" -eq 0 ] && [ "$failed" -eq 0 ] && [ "$MODE" = binning ] && [ "$CLUSTER" = grex ]; then rm -rf "$D/work"; fi
     exit "$rc" ;;
-*) echo "step must be prep, map, depths or mag" >&2; exit 1 ;;
+*) echo "step must be prep, map, depths, tnf or mag" >&2; exit 1 ;;
 esac

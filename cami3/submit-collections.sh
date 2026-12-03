@@ -28,8 +28,12 @@ for coll in "${names[@]}"; do
     d=$(sbatch --parsable --job-name="cdep-$coll" --time=0-12:00:00 --cpus-per-task=32 --mem=64G \
         --dependency=afterok:$m collection.sh depths "$coll" "$MODE")
     if [ "$MODE" = kitchen ]; then
+        # The tetranucleotide table for the viz contig explorer runs beside the mapping.
+        f=$(sbatch --parsable --job-name="ctnf-$coll" --time=0-12:00:00 --cpus-per-task=2 --mem=32G \
+            --dependency=afterok:$p collection.sh tnf "$coll" "$MODE")
         g=$(sbatch --parsable --job-name="cmag-$coll" --time=3-00:00:00 --nodes=1 --ntasks=1 \
-            --cpus-per-task=192 --mem=0 "${BIG[@]}" --dependency=afterok:$d collection.sh mag "$coll" "$MODE")
+            --cpus-per-task=192 --mem=0 "${BIG[@]}" --dependency=afterok:$d:$f collection.sh mag "$coll" "$MODE")
+        d="$d+tnf:$f"
     else
         # 64 cores exceed grex's default partitions, so binning also goes to the big nodes.
         g=$(sbatch --parsable --job-name="cmag-$coll" --time=2-00:00:00 --cpus-per-task=64 --mem=250G \
