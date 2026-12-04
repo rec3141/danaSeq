@@ -61,7 +61,7 @@ process QUALITY_TRIM {
         minlen=${params.min_readlen} \\
         ordered \\
         ow=t \\
-        t=${task.cpus}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
 
     if [ ! -s "${meta.id}.qtrimmed.fq.gz" ]; then
         echo "[WARNING] Quality trimming produced empty output for ${meta.id}" >&2

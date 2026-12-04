@@ -68,6 +68,7 @@ Feed these into mag_analysis:
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--coassembly` | false | Co-assemble all samples (default: per-sample) |
+| `--allow_single_end` | false | Use a file with no mate as a single-end sample instead of failing; it skips bbmerge and metaSPAdes |
 | `--run_remove_human` | true | Human decontamination (requires `--human_ref`) |
 | `--human_ref` | databases/human_ref | BBTools human reference index |
 | `--run_fastqc` | true | FastQC on preprocessed reads |

@@ -63,6 +63,7 @@ usage() {
     echo ""
     echo "Pipeline flags (passed to Nextflow):"
     echo "  --coassembly              Co-assemble all samples (default: per-sample)"
+    echo "  --allow_single_end        Use a file with no mate as a single-end sample (default: fail)"
     echo "  --human_ref PATH          Path to BBTools human reference index"
     echo "  --run_remove_human BOOL   Remove human reads [default: true]"
     echo "  --run_fastqc BOOL         Run FastQC on preprocessed reads [default: true]"

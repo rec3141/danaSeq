@@ -10,6 +10,9 @@ def csv(f)      { fileList(f).join(',') }
 // SPAdes resolves relative YAML paths against the YAML file's directory; the
 // staged inputs sit beside it, so bare names are enough.
 def yamlList(f) { fileList(f).collect { '"' + it + '"' }.join(', ') }
+// A single-end sample (main.nf --allow_single_end) comes with an empty
+// paired-read list (qtrimmed); its reads are in the single-read list (merged).
+def hasFiles(f) { !fileList(f).isEmpty() }
 
 process ASSEMBLE_TADPOLE {
     tag "${meta.id}"
@@ -29,7 +32,7 @@ process ASSEMBLE_TADPOLE {
     """
     set +e
     tadpole.sh ${xmx} \\
-        in="${csv(merged)},${csv(qtrimmed)}" \\
+        in="${[csv(merged), csv(qtrimmed)].findAll().join(',')}" \\
         out="${meta.id}.tadpole.fasta" \\
         k=124 \\
         prefilter=2 prepasses=auto \\
@@ -61,15 +64,15 @@ process ASSEMBLE_MEGAHIT {
     script:
     def mem_bytes = task.memory ? task.memory.toBytes() : 250000000000
     // Megahit -r and --12 take comma-separated lists.
-    def merged_csv   = csv(merged)
-    def qtrimmed_csv = csv(qtrimmed)
+    def read_args = []
+    if (hasFiles(merged))   read_args << "-r \"${csv(merged)}\""
+    if (hasFiles(qtrimmed)) read_args << "--12 \"${csv(qtrimmed)}\""
     """
     set +e
     megahit \\
         --k-min 45 --k-max 225 --k-step 26 \\
         --min-count 2 \\
-        -r "${merged_csv}" \\
-        --12 "${qtrimmed_csv}" \\
+        ${read_args.join(' \\\n        ')} \\
         -o megahit_out \\
         -m ${mem_bytes} \\
         -t ${task.cpus}
@@ -103,13 +106,17 @@ process ASSEMBLE_SPADES {
 
     script:
     def mem_gb = task.memory ? (task.memory.toGiga()) : 250
+    // Single-end samples' reads are in the single-read library; a run with no
+    // paired samples has no paired-end library.
+    def libs = []
+    if (hasFiles(qtrimmed)) libs << "{ orientation: \"fr\", type: \"paired-end\", interlaced reads: [ ${yamlList(qtrimmed)} ] }"
+    if (hasFiles(merged))   libs << "{ type: \"single\", single reads: [ ${yamlList(merged)} ] }"
     """
     # One paired-end library (interlaced) plus one single-read library (merged
     # pairs), each spanning every input file.
     cat > dataset.yaml <<YAML
     [
-      { orientation: "fr", type: "paired-end", interlaced reads: [ ${yamlList(qtrimmed)} ] },
-      { type: "single", single reads: [ ${yamlList(merged)} ] }
+      ${libs.join(',\n      ')}
     ]
     YAML
 
