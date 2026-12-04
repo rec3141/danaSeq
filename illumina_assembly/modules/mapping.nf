@@ -47,7 +47,7 @@ process MAP_READS_BBMAP {
         covhist="${meta.id}.covhist.txt" \\
         covstats="${meta.id}.covstats.txt" \\
         ow=t \\
-        t=${task.cpus} \\
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''} \\
         | samtools sort -@ ${task.cpus} -o "${meta.id}.sorted.bam" -
 
     samtools index -@ ${task.cpus} "${meta.id}.sorted.bam"

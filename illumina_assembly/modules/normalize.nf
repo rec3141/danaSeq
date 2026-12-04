@@ -26,7 +26,7 @@ process NORMALIZE_READS {
         hist="${meta.id}.khist.txt" \\
         peaks="${meta.id}.peaks.txt" \\
         ow=t \\
-        t=${task.cpus}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
 
     if [ ! -s "${meta.id}.normalized.fq.gz" ]; then
         echo "[ERROR] Normalization produced empty output for ${meta.id}" >&2

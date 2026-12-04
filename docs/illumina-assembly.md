@@ -61,6 +61,7 @@ cd illumina_assembly
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `--coassembly` | `false` | Co-assemble all samples together |
+| `--allow_single_end` | `false` | Use a file with no mate as a single-end sample instead of failing (see [Input](#input)) |
 
 ### Preprocessing
 
@@ -170,13 +171,15 @@ input_dir/
 └── ...
 ```
 
-R2 files are matched by replacing `_R1_` with `_R2_`. The sample ID is extracted as the first field before `_` in the filename.
+R2 files are matched by replacing `_R1_` with `_R2_` (or `_R1.fastq.gz` with `_R2.fastq.gz`). The sample ID is the filename without its `_S#`, `_L###`, mate and extension suffixes (`sampleA_S1_L001_R1_001.fastq.gz` → `sampleA`), so underscores inside the name are kept. Two files that give the same ID (unmerged lanes) are an error.
+
+A file with no mate (an R1 without its R2, or an R2 without its R1) is an error unless `--allow_single_end` is given. With it, the file becomes a single-end sample with the ID its pair would have had. Single-end samples go through the same QC, clump and k-mer error correction, normalization and quality trimming as paired samples. They skip the steps that need pairs: bbmerge's overlap correction (ecco), read merging and metaSPAdes. Tadpole, Megahit and SPAdes take their reads as single reads, alongside the merged pairs of paired samples. Each single-end sample is mapped back single-end and gets its own column in the depth table.
 
 ## Design Notes
 
 - **Multi-assembler approach.** Four assemblers capture different k-mer ranges. Cascade deduplication (100% -> 99% -> 98%) merges them into a single non-redundant contig set.
 - **Three-phase error correction.** Overlap-based (bbmerge ecco), clump-based (clumpify ecc, 4 passes), and k-mer-based (tadpole ecc k=62) correction each catch different error types.
 - **Human decontamination.** Enabled by default via BBTools' `removehuman.sh`. Disable with `--run_remove_human false`.
-- **Interleaved read handling.** BBTools operates on interleaved FASTQ throughout, simplifying channel plumbing.
+- **Interleaved read handling.** BBTools operates on interleaved FASTQ throughout, simplifying channel plumbing. A single-end sample is one plain FASTQ, and its steps pass `interleaved=f` so BBTools never pairs consecutive reads.
 - **Graceful assembler failure.** All assemblers use `set +e` and produce an empty FASTA on error. The deduplication step skips empty files.
 - **SRA-safe.** Automatic fallbacks for SRA-stripped read headers that lack optical duplicate coordinates.
