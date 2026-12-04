@@ -120,8 +120,9 @@ def resolveAnnotator() {
 
 // COMEBin on CPU runs for days on a co-assembly (and has failed there), so it
 // runs only where a GPU is visible unless --comebin_on_cpu. A result already
-// in --store_dir can supply the outputs when the BAM inputs are available.
-def runComebin() {
+// in --store_dir, built from the current inputs (store_key), can supply the outputs when the
+// BAM inputs are available.
+def runComebin(String store_key) {
     if (!params.run_comebin) return false
     if (!params.bam_dir) {
         log.warn "COMEBin skipped: --bam_dir is required."
@@ -134,12 +135,14 @@ def runComebin() {
     if (params.store_dir) {
         def stored = file("${params.store_dir}/binning/comebin")
         def assignments = stored.resolve('comebin_bins.tsv')
-        if (assignments.isFile() && stored.resolve('bins').isDirectory()) {
+        if (storeMatches('binning/comebin', store_key)) {
             if (assignments.size() == 0 && !stored.resolve('status.tsv').isFile()) {
                 log.warn "COMEBin cached no result: empty assignment table without a recorded reason in ${stored}."
             }
             return true
         }
+        // A stored result from other inputs, or incomplete, is moved aside after the run's checks.
+        storeAfterChecks('binning/comebin', store_key)
     }
     if (params.comebin_on_cpu || gpuVisible()) return true
     log.warn "COMEBin skipped: no GPU visible (--gpu ${params.gpu}). Run it where one is, or pass --comebin_on_cpu true."
@@ -228,6 +231,168 @@ def checkm2Dmnd() {
     def found = files("${params.checkm2_db}/**.dmnd")
     if (!found) error "No .dmnd file found under --checkm2_db ${params.checkm2_db}"
     return found.sort { it.toString() }[0]
+}
+
+// Store keys for the binners and CheckM2.
+//
+// storeDir skips a task whenever its declared outputs exist in the store, without looking at
+// the inputs. Each binner and CHECKM2 therefore takes a key, a SHA-256 over the content of its
+// inputs, its parameters, its conda environment spec and its process source, and writes it to
+// store_key.txt beside its outputs. Before the task is created, freshStore() compares the key
+// with the stored one; a store built from other inputs (or holding no key) is moved aside to
+// <store>.stale so the task reruns. The key is also a task input, so -resume without
+// --store_dir reruns on the same changes.
+storeDigests = new java.util.concurrent.ConcurrentHashMap()
+
+def sha256Hex(String s) {
+    return java.security.MessageDigest.getInstance('SHA-256').digest(s.getBytes('UTF-8')).encodeHex().toString()
+}
+
+// SHA-256 of a file's bytes, at most once per file per run. A missing file digests as
+// 'missing' so the channel that reads it reports the error.
+def fileContentDigest(f) {
+    def p = (f as java.nio.file.Path)
+    if (!java.nio.file.Files.isRegularFile(p)) return 'missing'
+    def real = p.toRealPath()
+    return storeDigests.computeIfAbsent("content:${real}".toString()) { k ->
+        def md = java.security.MessageDigest.getInstance('SHA-256')
+        def buf = new byte[1 << 16]
+        java.nio.file.Files.newInputStream(real).withCloseable { ins ->
+            int n
+            while ((n = ins.read(buf)) > 0) md.update(buf, 0, n)
+        }
+        md.digest().encodeHex().toString()
+    }
+}
+
+// Digest of every file a path or glob names, in name order.
+def pathsDigest(pattern) {
+    def fs = files(pattern.toString()).sort { it.toString() }
+    return sha256Hex(fs.collect { "${it.name}\t${fileContentDigest(it)}" }.join('\n'))
+}
+
+// A large file keyed on its name, size and the bytes of its first and last MiB, without
+// reading it in full (BAMs, the CheckM2 DIAMOND database).
+def sampledDigest(f) {
+    def p = (f as java.nio.file.Path).toRealPath()
+    def size = java.nio.file.Files.size(p)
+    def md = java.security.MessageDigest.getInstance('SHA-256')
+    def window = 1L << 20
+    java.nio.channels.FileChannel.open(p).withCloseable { ch ->
+        [[0L, Math.min(window, size)], [Math.max(0L, size - window), size]].each { range ->
+            def bb = java.nio.ByteBuffer.allocate((int) (range[1] - range[0]))
+            long pos = range[0]
+            while (bb.hasRemaining() && ch.read(bb, pos + bb.position()) > 0) { }
+            md.update(bb.array(), 0, bb.position())
+        }
+    }
+    return "${p.fileName}\t${size}\t${md.digest().encodeHex()}".toString()
+}
+
+// The sorted BAMs under --bam_dir, each sampled (sampledDigest): reading every BAM in full
+// on each run would take minutes to hours.
+def bamsDigest(String dir) {
+    return sha256Hex(files("${dir}/*.sorted.bam").sort { it.name }.collect { sampledDigest(it) }.join('\n'))
+}
+
+// The one CheckM2 DIAMOND file CHECKM2 uses: --checkm2_db itself, or the first .dmnd under it.
+def checkm2DmndFile() {
+    return file(params.checkm2_db).isDirectory() ? checkm2Dmnd() : file(params.checkm2_db, checkIfExists: true)
+}
+
+// The text of one process definition in modules/binning.nf, so a change to its script reruns it.
+def processSourceDigest(String name) {
+    def text = file("${projectDir}/modules/binning.nf").text
+    def m = (text =~ /(?m)^process\s+${name}\s*\{/)
+    if (!m.find()) error "Process ${name} not found in modules/binning.nf"
+    int depth = 0
+    for (int i = m.end() - 1; i < text.length(); i++) {
+        def c = text.substring(i, i + 1)
+        if (c == '{') depth++
+        else if (c == '}' && --depth == 0) return sha256Hex(text.substring(m.start(), i + 1))
+    }
+    error "Unbalanced braces in process ${name} of modules/binning.nf"
+}
+
+// The conda spec a process's environment is built from (envs/merged/<name>.yml, else envs/<name>.yml).
+def envDigest(String name) {
+    for (f in ["${projectDir}/envs/merged/${name}.yml", "${projectDir}/envs/${name}.yml"]) {
+        if (file(f).exists()) return fileContentDigest(file(f))
+    }
+    return 'none'
+}
+
+def storeKey(String proc, String env, List inputs) {
+    return sha256Hex(([proc, processSourceDigest(proc), envDigest(env)] + inputs.collect { it.toString() }).join('\n'))
+}
+
+// Delete a file tree without following symbolic links (a link is removed, never its target).
+def deleteTree(java.nio.file.Path root) {
+    def paths = []
+    java.nio.file.Files.walk(root).withCloseable { st -> st.forEach { paths << it } }
+    paths.sort { -it.nameCount }.each { java.nio.file.Files.delete(it) }
+}
+
+// Whether a stored result is complete: CheckM2 needs its report; a binner needs its
+// assignment table and a FASTA in bins/ for every bin the table names. VAMB and taxVAMB may
+// store clusters with no FASTA at all (every bin below --minfasta), so for them an empty bins/
+// also passes.
+def storeComplete(java.nio.file.Path dir) {
+    def F = java.nio.file.Files
+    def tool = dir.fileName.toString()
+    if (tool == 'checkm2') return F.isRegularFile(dir.resolve('quality_report.tsv'))
+    def tsv = dir.resolve("${tool}_bins.tsv")
+    def bins = dir.resolve('bins')
+    if (!F.isRegularFile(tsv) || !F.isDirectory(bins)) return false
+    def fastas = (bins.toFile().list() ?: []).findAll { it.endsWith('.fa') } as Set
+    if (tool.startsWith('vamb') && !fastas) return true
+    def named = tsv.readLines().collect { it.split('\t') }.findAll { it.size() > 1 }.collect { it[1].trim() } as Set
+    return named.every { fastas.contains("${it}.fa".toString()) }
+}
+
+// Whether --store_dir/<sub> holds a complete result built with this key.
+def storeMatches(String sub, String key) {
+    if (!params.store_dir) return false
+    def dir = file("${params.store_dir}/${sub}") as java.nio.file.Path
+    def stamp = dir.resolve('store_key.txt')
+    return java.nio.file.Files.isRegularFile(stamp) && stamp.text.trim() == key && storeComplete(dir)
+}
+
+// Keep the store at --store_dir/<sub> only if it is complete and was built with this key;
+// otherwise move it to <sub>.stale (an earlier .stale is deleted, with a warning), so storeDir
+// finds no outputs and the task reruns. Moving a symlinked store (seed-store-dir.sh) moves the
+// link, never the results it points to. -preview never changes the store.
+def freshStore(String sub, String key) {
+    if (!params.store_dir || workflow.preview) return key
+    def nofollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
+    def dir = file("${params.store_dir}/${sub}") as java.nio.file.Path
+    if (!java.nio.file.Files.exists(dir, nofollow)) return key
+    if (storeMatches(sub, key)) return key
+    def stamp = dir.resolve('store_key.txt')
+    def stored = java.nio.file.Files.isRegularFile(stamp) ? stamp.text.trim() : null
+    def stale = dir.resolveSibling("${dir.fileName}.stale")
+    if (java.nio.file.Files.exists(stale, nofollow)) {
+        log.warn "Discarding ${stale}, the result set aside the last time ${sub} was invalidated, to make room for the current one."
+        deleteTree(stale)
+    }
+    java.nio.file.Files.move(dir, stale)
+    def why = !stored ? "has no input key" : (stored == key ? "is incomplete" : "was built from other inputs")
+    log.warn "Stored ${sub} ${why} (assembly, depths or BAMs, parameters, tool environment or process script); moved to ${stale}, it reruns."
+    return key
+}
+
+// Stores checked while the workflow is being built are only recorded here; freshStore runs on
+// them at the end of the workflow body, after every check that can stop the run, so a run that
+// stops before its first task leaves the store as it was.
+pendingStores = new LinkedHashMap()
+
+def storeAfterChecks(String sub, String key) {
+    pendingStores[sub] = key
+    return key
+}
+
+def applyPendingStores() {
+    pendingStores.each { sub, key -> freshStore(sub as String, key as String) }
 }
 
 def gpuVisible() {
@@ -468,7 +633,12 @@ workflow {
 
     validateParams()
     def effective_annotator = resolveAnnotator()
-    def comebin_enabled = runComebin()
+    // Store keys (see freshStore): the assembly, depth table and BAMs each digested once.
+    def asm_digest   = pathsDigest(params.assembly)
+    def depth_digest = pathsDigest(params.depths)
+    def bam_digest   = params.bam_dir ? bamsDigest(params.bam_dir.toString()) : 'none'
+    def comebin_key  = storeKey('BIN_COMEBIN', 'comebin', [asm_digest, bam_digest])
+    def comebin_enabled = runComebin(comebin_key)
     def vamb_tax_enabled = params.run_vamb_tax && params.run_sendsketch && params.sendsketch_address
     if (params.run_vamb_tax && !vamb_tax_enabled) {
         log.warn "VAMB-tax skipped: --run_sendsketch true and --sendsketch_address are required."
@@ -673,54 +843,63 @@ workflow {
     ch_binner_results = Channel.empty()
 
     if (params.run_semibin && params.bam_dir) {
-        BIN_SEMIBIN2(ch_assembly, ch_bam_files)
+        BIN_SEMIBIN2(ch_assembly, ch_bam_files,
+            storeAfterChecks('binning/semibin', storeKey('BIN_SEMIBIN2', 'binning', [asm_digest, bam_digest])))
         ch_binner_results = ch_binner_results.mix(
             BIN_SEMIBIN2.out.bins.map { ['semibin', it] }
         )
     }
 
     // MetaBAT2 (depth-based, always runs)
-    BIN_METABAT2(ch_assembly, ch_depths)
+    BIN_METABAT2(ch_assembly, ch_depths,
+        storeAfterChecks('binning/metabat', storeKey('BIN_METABAT2', 'binning', [asm_digest, depth_digest, params.metabat_min_cls])))
     ch_binner_results = ch_binner_results.mix(
         BIN_METABAT2.out.bins.map { ['metabat', it] }
     )
 
     if (params.run_maxbin) {
-        BIN_MAXBIN2(ch_assembly, ch_depths)
+        BIN_MAXBIN2(ch_assembly, ch_depths,
+            storeAfterChecks('binning/maxbin', storeKey('BIN_MAXBIN2', 'binning', [asm_digest, depth_digest])))
         ch_binner_results = ch_binner_results.mix(
             BIN_MAXBIN2.out.bins.map { ['maxbin', it] }
         )
     }
 
     if (params.run_lorbin && params.bam_dir) {
-        BIN_LORBIN(ch_assembly, ch_bam_files)
+        BIN_LORBIN(ch_assembly, ch_bam_files,
+            storeAfterChecks('binning/lorbin', storeKey('BIN_LORBIN', 'binning', [asm_digest, bam_digest, params.lorbin_min_length])))
         ch_binner_results = ch_binner_results.mix(
             BIN_LORBIN.out.bins.map { ['lorbin', it] }
         )
     }
 
     if (comebin_enabled) {
-        BIN_COMEBIN(ch_assembly, ch_bam_files)
+        BIN_COMEBIN(ch_assembly, ch_bam_files, storeAfterChecks('binning/comebin', comebin_key))
         ch_binner_results = ch_binner_results.mix(
             BIN_COMEBIN.out.bins.map { ['comebin', it] }
         )
     }
 
     if (params.run_vamb) {
-        BIN_VAMB(ch_assembly, ch_depths)
+        BIN_VAMB(ch_assembly, ch_depths,
+            storeAfterChecks('binning/vamb', storeKey('BIN_VAMB', 'vamb', [asm_digest, depth_digest])))
         ch_binner_results = ch_binner_results.mix(
             BIN_VAMB.out.bins.map { ['vamb', it] }
         )
     }
 
     if (vamb_tax_enabled) {
+        ch_vamb_tax_in = SENDSKETCH_CLASSIFY.out.contig_taxonomy.ifEmpty {
+            log.warn "VAMB-tax skipped: SendSketch produced no taxonomy table. Check the SENDSKETCH_CLASSIFY task."
+            return []
+        }.filter { it }
         BIN_VAMB_TAX(
             ch_assembly,
             ch_depths,
-            SENDSKETCH_CLASSIFY.out.contig_taxonomy.ifEmpty {
-                log.warn "VAMB-tax skipped: SendSketch produced no taxonomy table. Check the SENDSKETCH_CLASSIFY task."
-                return []
-            }.filter { it }
+            ch_vamb_tax_in,
+            ch_vamb_tax_in.map { tax ->
+                freshStore('binning/vamb_tax', storeKey('BIN_VAMB_TAX', 'vamb', [asm_digest, depth_digest, fileContentDigest(tax)]))
+            }
         )
         ch_binner_results = ch_binner_results.mix(
             BIN_VAMB_TAX.out.bins.map { ['vamb_tax', it] }
@@ -897,7 +1076,14 @@ workflow {
         }
         ch_all_bins = params.binners_only ? Channel.empty() : ch_all_bins.collect()
 
-        CHECKM2(ch_all_bins)
+        // CheckM2 reads the FASTA files inside these bin directories (keyed on their content) and
+        // one DIAMOND file, resolved here and passed to the task (keyed by sampledDigest).
+        // Under --binners_only CHECKM2 gets no bins and does not run, so the database is not looked up.
+        def checkm2_dmnd = params.binners_only ? file('NO_DMND') : checkm2DmndFile()
+        CHECKM2(ch_all_bins, checkm2_dmnd, ch_all_bins.map { dirs ->
+            freshStore('binning/checkm2', storeKey('CHECKM2', 'quality',
+                [fastaDirsDigest(dirs), params.checkm2_max_bin_bp, sampledDigest(checkm2_dmnd)]))
+        })
 
         // 5b. Species-level dereplication of the consensus bins, keeping the
         // best-scoring CheckM2 genome of each cluster
@@ -1068,6 +1254,15 @@ workflow {
         }
         VIZ_STAGE4(ch_viz_stage4.mix(VIZ_STAGE3.out.done).collect(), true, true)
     }
+
+    // Channel.fromPath(checkIfExists) reports a missing input only once the dataflow starts,
+    // after this point, so the same inputs are checked here before any store is moved.
+    files(params.assembly.toString(), checkIfExists: true)
+    files(params.depths.toString(), checkIfExists: true)
+    if (params.tnf) files(params.tnf.toString(), checkIfExists: true)
+
+    // Every check that can stop the run has passed: bring the stores recorded above up to date.
+    applyPendingStores()
 
     workflow.onComplete = {
         try {
