@@ -4,7 +4,7 @@
 # submission block. Nothing is merged across collections.
 #
 #   collection.sh STEP COLLECTION [MODE]
-#     STEP        prep | map | depths | tnf | mag
+#     STEP        prep | map | depths | tnf | gpubin | mag
 #     COLLECTION  assembly basename (file name minus .fasta.gz), e.g.
 #                 cami3_human_gut_long_read_flye_sample_3
 #     MODE        binning (default) or kitchen (mag_analysis --all, with viz)
@@ -21,6 +21,10 @@
 # Layout: $C/coll/<collection>/{assembly,mapping,mag,work}.
 # Kitchen mode also needs assembly/tnf.tsv (step tnf): the viz contig explorer is
 # built from it, and mag_analysis only stages it when given --tnf.
+# gpubin runs the GPU binners (SemiBin2, LorBin, COMEBin, VAMB) on a GPU node with
+# --binners_only, into the same mag/ store; mag then reuses those stored results
+# and runs MaxBin, consensus and CheckM2 on CPU. mag_analysis keys its store by
+# path, so mag must run after gpubin, or its consensus will lack COMEBin.
 #SBATCH --account=def-rec3141
 #SBATCH --output=logs/%x-%A_%a.out
 #SBATCH --error=logs/%x-%A_%a.err
@@ -157,6 +161,59 @@ tnf)
     [ -s "$D/assembly/tnf.tsv.part" ] || { echo "[ERROR] tetramer_freqs produced empty output" >&2; exit 1; }
     mv "$D/assembly/tnf.tsv.part" "$D/assembly/tnf.tsv"
     echo "tnf: $(wc -l < "$D/assembly/tnf.tsv") rows" ;;
+gpubin)
+    [ -s "$D/mapping/depths.txt" ] || { echo "[ERROR] depths.txt missing" >&2; exit 1; }
+    nvidia-smi -L >/dev/null 2>&1 || { echo "[ERROR] gpubin needs a visible GPU" >&2; exit 1; }
+    export NXF_SYNTAX_PARSER=v1
+    WORKDIR=(); [ "$CLUSTER" = grex ] && WORKDIR=(--workdir "$D/work")
+    CPUS=${SLURM_CPUS_PER_TASK:-8}
+    MEMGB=$(( ${SLURM_MEM_PER_NODE:-49152} / 1024 * 9 / 10 ))
+    # The store is keyed by path: a stored CPU result of a GPU binner would be
+    # reused instead of rerun, and a stored consensus or CheckM2 would never see
+    # COMEBin. Move both aside (not deleted) so this run and the next mag redo them.
+    # A kitchen-sink store also holds outputs built from the old bins (taxonomy,
+    # annotation, viz, ...); those need their own invalidation, so refuse here.
+    for x in taxonomy annotation metabolism viz; do
+        [ -e "$D/mag/$x" ] && { echo "[ERROR] $D/mag/$x exists: invalidate the kitchen-sink outputs before gpubin" >&2; exit 5; }
+    done
+    aside=$D/mag/binning-pre-gpubin/$(date +%Y%m%d-%H%M%S)
+    for b in semibin lorbin comebin vamb dastool binette magscot checkm2 derep; do
+        [ -e "$D/mag/binning/$b" ] && { mkdir -p "$aside"; mv "$D/mag/binning/$b" "$aside/"; }
+    done
+    [ -d "$aside" ] && echo "[INFO] moved stale binner and consensus results to $aside"
+    stamp=$D/launch/gpubin.start; mkdir -p "$D/launch"; touch "$stamp"
+    cd "$D/launch"
+    # MetaBAT2 has no switch and runs here too; MaxBin is CPU-only and runs in mag.
+    "$GENICE/danaSeq/mag_analysis/run-mag-analysis.sh" --container \
+        --assembly "$FASTA" --depths "$D/mapping/depths.txt" --bam_dir "$D/mapping/" \
+        --outdir "$D/mag" --db_dir "$DB" "${WORKDIR[@]}" --binners_only --gpu true \
+        --annotator none --run_ecossdb false \
+        --run_semibin true --run_lorbin true --run_comebin true --run_vamb true \
+        --run_maxbin false --run_binette false --run_magscot false \
+        --binning_cpus "$CPUS" --binning_memory "$MEMGB GB" && rc=0 || rc=$?
+    # COMEBin is skipped, not failed, without a GPU, and the other binners fall
+    # back to CPU, so require fresh tables and torch_device.sh's GPU line for each.
+    for t in semibin/semibin_bins.tsv lorbin/lorbin_bins.tsv comebin/comebin_bins.tsv vamb/vamb_bins.tsv; do
+        [ -s "$D/mag/binning/$t" ] && [ "$D/mag/binning/$t" -nt "$stamp" ] \
+            || { echo "[ERROR] no fresh $t from this run" >&2; exit 4; }
+    done
+    # Each binner needs a COMPLETED task in this run's trace (overwritten per run)
+    # whose own .command.err carries torch_device.sh's GPU line for its env.
+    W=${WORKDIR[1]:-${SLURM_TMPDIR:-/tmp}/mag_analysis_work}  # run-mag-analysis.sh's default
+    trace=$D/mag/pipeline_info/trace.txt
+    [ -s "$trace" ] && [ "$trace" -nt "$stamp" ] || { echo "[ERROR] no trace from this run" >&2; exit 4; }
+    for pe in BIN_SEMIBIN2:binning BIN_LORBIN:binning BIN_COMEBIN:comebin BIN_VAMB:vamb; do
+        p=${pe%:*} env=${pe#*:} ok=0
+        for h in $(awk -F'\t' -v p="$p" 'NR>1 && $4==p && $7=="COMPLETED" {print $2}' "$trace"); do
+            for e in "$W/${h%%/*}/${h#*/}"*/.command.err; do
+                [ -f "$e" ] || continue
+                if grep -q "dana-mag-$env: training on GPU" "$e" && ! grep -q "GPU requested but not usable" "$e"; then ok=1; fi
+            done
+        done
+        [ "$ok" = 1 ] || { echo "[ERROR] $p: no completed task trained on GPU in this run" >&2; exit 4; }
+        echo "[INFO] $p: completed on GPU"
+    done
+    exit "$rc" ;;
 mag)
     [ -s "$D/mapping/depths.txt" ] || { echo "[ERROR] depths.txt missing" >&2; exit 1; }
     export NXF_SYNTAX_PARSER=v1 OPENBLAS_NUM_THREADS=64
@@ -185,5 +242,5 @@ mag)
     echo "[INFO] failed tasks in trace: $failed"
     if [ "$rc" -eq 0 ] && [ "$failed" -eq 0 ] && [ "$MODE" = binning ] && [ "$CLUSTER" = grex ]; then rm -rf "$D/work"; fi
     exit "$rc" ;;
-*) echo "step must be prep, map, depths, tnf or mag" >&2; exit 1 ;;
+*) echo "step must be prep, map, depths, tnf, gpubin or mag" >&2; exit 1 ;;
 esac
