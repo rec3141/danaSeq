@@ -4,7 +4,7 @@
 # submission block. Nothing is merged across collections.
 #
 #   collection.sh STEP COLLECTION [MODE]
-#     STEP        prep | map | depths | tnf | gpubin | mag
+#     STEP        prep | map | depths | tnf | gpubin | gputax | mag
 #     COLLECTION  assembly basename (file name minus .fasta.gz), e.g.
 #                 cami3_human_gut_long_read_flye_sample_3
 #     MODE        binning (default) or kitchen (mag_analysis --all, with viz)
@@ -25,6 +25,8 @@
 # --binners_only, into the same mag/ store; mag then reuses those stored results
 # and runs MaxBin, consensus and CheckM2 on CPU. mag_analysis keys its store by
 # path, so mag must run after gpubin, or its consensus will lack COMEBin.
+# gputax does the same for taxonomy-guided VAMB (SendSketch against the lab
+# TaxServer, then TaxVAMB on GPU); mag runs after it with the same TaxVAMB flags.
 #SBATCH --account=def-rec3141
 #SBATCH --output=logs/%x-%A_%a.out
 #SBATCH --error=logs/%x-%A_%a.err
@@ -35,6 +37,31 @@ C=$BASE/full
 D=$C/coll/$COLL
 MAPTSV=$C/cami3__human-gut-challenge/sample_subject_mapping.tsv
 SIF=$GENICE/danaSeq/nanopore_assembly/.danaseq-nanopore-assembly.sif
+TAXSERVER=http://10.151.29.50:3068/sketch
+taxserver_up() {  # a failed SendSketch only leaves TaxVAMB empty, so check the server first
+    local code
+    code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$TAXSERVER" || true)
+    [ "$code" = 200 ] || { echo "[ERROR] TaxServer $TAXSERVER answered '$code'" >&2; exit 6; }
+}
+taxvamb_ok() {  # SendSketch gave a lineage to at least one contig and TaxVAMB wrote bins [newer than $1]
+    local ss=$D/mag/taxonomy/sendsketch/sendsketch_contigs.tsv vt=$D/mag/binning/vamb_tax n nb
+    # Columns: contig_id status ANI ref_name lineage; unclassified rows are status U, lineage Unclassified.
+    n=$(awk -F'\t' 'NR>1 && $2!="U" && $5!="" && $5!="Unclassified"' "$ss" 2>/dev/null | wc -l || true)
+    [ "$n" -ge 1 ] || { echo "[ERROR] SendSketch gave no contig a lineage ($ss)" >&2; return 1; }
+    [ -s "$vt/vamb_tax_bins.tsv" ] || { echo "[ERROR] TaxVAMB wrote no bin table ($vt)" >&2; return 1; }
+    # Binette reads these FASTAs and DAS Tool/MAGScoT the table; both must be there.
+    local f bad=""
+    nb=0
+    while IFS= read -r f; do
+        if [ -s "$f" ] && [ "$(head -c 1 "$f")" = ">" ]; then nb=$((nb+1)); else bad="$bad ${f##*/}"; fi
+    done < <(find "$vt/bins" -maxdepth 1 -type f \( -name '*.fa' -o -name '*.fasta' -o -name '*.fna' \) 2>/dev/null)
+    [ -z "$bad" ] || { echo "[ERROR] TaxVAMB bin files empty or not FASTA:$bad" >&2; return 1; }
+    [ "$nb" -ge 1 ] || { echo "[ERROR] TaxVAMB wrote no bin FASTAs ($vt/bins)" >&2; return 1; }
+    if [ -n "${1:-}" ]; then
+        [ "$ss" -nt "$1" ] && [ "$vt/vamb_tax_bins.tsv" -nt "$1" ] || { echo "[ERROR] SendSketch/TaxVAMB output predates this run" >&2; return 1; }
+    fi
+    echo "[INFO] SendSketch gave $n contigs a lineage; TaxVAMB wrote $nb bins"
+}
 case "$MODE" in binning|kitchen) ;; *) echo "mode must be binning or kitchen" >&2; exit 1 ;; esac
 
 case "$COLL" in
@@ -214,6 +241,48 @@ gpubin)
         echo "[INFO] $p: completed on GPU"
     done
     exit "$rc" ;;
+gputax)
+    # Taxonomy-guided VAMB on a GPU node: SendSketch classifies the contigs against
+    # the lab TaxServer, then TaxVAMB trains on GPU; both results go into the mag/
+    # store for mag to reuse. Runs after gpubin, before mag.
+    [ -s "$D/mapping/depths.txt" ] || { echo "[ERROR] depths.txt missing" >&2; exit 1; }
+    nvidia-smi -L >/dev/null 2>&1 || { echo "[ERROR] gputax needs a visible GPU" >&2; exit 1; }
+    taxserver_up
+    export NXF_SYNTAX_PARSER=v1
+    WORKDIR=(); [ "$CLUSTER" = grex ] && WORKDIR=(--workdir "$D/work")
+    CPUS=${SLURM_CPUS_PER_TASK:-8}
+    MEMGB=$(( ${SLURM_MEM_PER_NODE:-49152} / 1024 * 9 / 10 ))
+    # Stored SendSketch or TaxVAMB output would be reused by path, including a
+    # header-only table from a failed SendSketch, so both are moved aside first.
+    aside=$D/mag/binning-pre-gputax/$(date +%Y%m%d-%H%M%S)
+    for x in taxonomy/sendsketch binning/vamb_tax; do
+        [ -e "$D/mag/$x" ] && { mkdir -p "$aside/$(dirname "$x")"; mv "$D/mag/$x" "$aside/$x"; }
+    done
+    [ -d "$aside" ] && echo "[INFO] moved stale SendSketch/TaxVAMB results to $aside"
+    stamp=$D/launch/gputax.start; mkdir -p "$D/launch"; touch "$stamp"
+    cd "$D/launch"
+    "$GENICE/danaSeq/mag_analysis/run-mag-analysis.sh" --container \
+        --assembly "$FASTA" --depths "$D/mapping/depths.txt" --bam_dir "$D/mapping/" \
+        --outdir "$D/mag" --db_dir "$DB" "${WORKDIR[@]}" --binners_only --gpu true \
+        --annotator none --run_ecossdb false \
+        --run_sendsketch true --sendsketch_address "$TAXSERVER" --run_vamb_tax true \
+        --run_semibin false --run_lorbin false --run_comebin false --run_vamb false \
+        --run_maxbin false --run_binette false --run_magscot false \
+        --binning_cpus "$CPUS" --binning_memory "$MEMGB GB" && rc=0 || rc=$?
+    taxvamb_ok "$stamp" || exit 4
+    W=${WORKDIR[1]:-${SLURM_TMPDIR:-/tmp}/mag_analysis_work}  # run-mag-analysis.sh's default
+    trace=$D/mag/pipeline_info/trace.txt
+    [ -s "$trace" ] && [ "$trace" -nt "$stamp" ] || { echo "[ERROR] no trace from this run" >&2; exit 4; }
+    ok=0
+    for h in $(awk -F'\t' 'NR>1 && $4=="BIN_VAMB_TAX" && $7=="COMPLETED" {print $2}' "$trace"); do
+        for e in "$W/${h%%/*}/${h#*/}"*/.command.err; do
+            [ -f "$e" ] || continue
+            if grep -q "dana-mag-vamb: training on GPU" "$e" && ! grep -q "GPU requested but not usable" "$e"; then ok=1; fi
+        done
+    done
+    [ "$ok" = 1 ] || { echo "[ERROR] BIN_VAMB_TAX: no completed task trained on GPU in this run" >&2; exit 4; }
+    echo "[INFO] BIN_VAMB_TAX: completed on GPU"
+    exit "$rc" ;;
 mag)
     [ -s "$D/mapping/depths.txt" ] || { echo "[ERROR] depths.txt missing" >&2; exit 1; }
     export NXF_SYNTAX_PARSER=v1 OPENBLAS_NUM_THREADS=64
@@ -229,6 +298,16 @@ mag)
                --run_vamb true --run_binette true --run_magscot true
                --medium_cpus 32 --medium_memory "96 GB")
     fi
+    # Taxonomy-guided VAMB needs per-contig taxonomy from SendSketch. It uses only
+    # the lab TaxServer on ratnakara (Eric, 254464647851872256); port 3068 returns
+    # GTDB lineages, which taxonomy.nf parses (3069 returns MGnify MAGs with no
+    # taxonomy). The consensus tools take TaxVAMB's bins only when these flags
+    # reach this step.
+    FLAGS+=(--run_sendsketch true --sendsketch_address "$TAXSERVER" --run_vamb_tax true)
+    # gputax must have left valid SendSketch and TaxVAMB results in the store; without
+    # them this run would redo TaxVAMB on CPU, so stop before consensus instead. With
+    # them, both are reused from the store and this step never contacts the TaxServer.
+    taxvamb_ok || { echo "[ERROR] run step gputax first (TaxVAMB results missing or invalid)" >&2; exit 8; }
     mkdir -p "$D/launch" && cd "$D/launch"
     "$GENICE/danaSeq/mag_analysis/run-mag-analysis.sh" --container \
         --assembly "$FASTA" --depths "$D/mapping/depths.txt" --bam_dir "$D/mapping/" \
@@ -238,9 +317,12 @@ mag)
     # dir, which holds most of its files (grex /project inode quota). Tasks that
     # fail are ignored by the pipeline (errorStrategy ignore), so the work dir is
     # kept whenever the trace records any failed task, for its .command.err files.
+    # SendSketch can exit 0 with a header-only table and TaxVAMB then writes no bins:
+    # report that as a failure (exit 7) and keep the work dir for diagnosis.
+    if [ "$rc" -eq 0 ] && ! taxvamb_ok; then rc=7; fi
     failed=$(cat "$D"/mag/pipeline_info/trace*.txt 2>/dev/null | grep -c -w FAILED || true)
     echo "[INFO] failed tasks in trace: $failed"
     if [ "$rc" -eq 0 ] && [ "$failed" -eq 0 ] && [ "$MODE" = binning ] && [ "$CLUSTER" = grex ]; then rm -rf "$D/work"; fi
     exit "$rc" ;;
-*) echo "step must be prep, map, depths, tnf, gpubin or mag" >&2; exit 1 ;;
+*) echo "step must be prep, map, depths, tnf, gpubin, gputax or mag" >&2; exit 1 ;;
 esac
