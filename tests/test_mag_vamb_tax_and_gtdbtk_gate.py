@@ -385,16 +385,19 @@ class BinnersOnlyGtdbtkGateTests(unittest.TestCase):
         bams = self.d / "bams"
         bams.mkdir()
         (bams / "s.sorted.bam").touch()
-        write_executable(self.bin_dir / "run_comebin.sh", "#!/bin/sh\nexit 91\n")
         for complete in [False, True]:
             with self.subTest(complete=complete):
                 store = self.d / f"cache_{complete}"
-                cached = store / "binning/comebin"
-                cached.mkdir(parents=True)
-                (cached / "comebin_bins.tsv").write_text("c1\tcomebin_001\n")
-                if complete:
-                    (cached / "bins").mkdir()
-                    (cached / "bins/comebin_001.fa").write_text(">c1\nACGT\n")
+                # A stored result keyed on the current inputs, from a CPU run.
+                write_executable(self.bin_dir / "run_comebin.sh",
+                                 '#!/bin/sh\nmkdir -p comebin_out/comebin_res/comebin_res_bins\n'
+                                 'printf ">c1\\nACGT\\n" > comebin_out/comebin_res/comebin_res_bins/1.fa\n')
+                res = self._run_mag(f"cache_{complete}_seed", True, store, "--run_comebin", "true",
+                                    "--bam_dir", str(bams), "--comebin_on_cpu", "true")
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                if not complete:
+                    shutil.rmtree(store / "binning/comebin/bins")
+                write_executable(self.bin_dir / "run_comebin.sh", "#!/bin/sh\nexit 91\n")
                 res = self._run_mag(f"cache_{complete}_run", True, store, "--run_comebin", "true",
                                     "--bam_dir", str(bams))
                 log = res.stdout + res.stderr

@@ -12,6 +12,12 @@
 // storeDir keeps no empty result and they rerun on resume (errorStrategy carries on).
 // DAS_Tool filters out empty inputs and handles the "no bins above threshold" case.
 // CHECKM2 runs on all binner + consensus FASTAs for quality assessment.
+//
+// The binners and CHECKM2 keep their results in --store_dir. storeDir alone checks only that
+// the outputs exist, so each of them also takes store_key, a digest of its inputs computed in
+// main.nf (storeKey/freshStore), and writes it to store_key.txt as its last step. A stored
+// result whose key differs from the current one, or that is incomplete, is moved aside before
+// the task is created, and the task reruns.
 
 process BIN_SEMIBIN2 {
     tag "semibin2"
@@ -23,10 +29,12 @@ process BIN_SEMIBIN2 {
     input:
     path(assembly)
     path(bams)
+    val(store_key)   // from freshStore() in main.nf
 
     output:
     path("semibin_bins.tsv"), emit: bins
     path("bins/"),            emit: fastas
+    path("store_key.txt"),   emit: store_key
 
     script:
     """
@@ -72,6 +80,8 @@ process BIN_SEMIBIN2 {
     if [ ! -s semibin_bins.tsv ]; then
         echo "[WARNING] SemiBin2 produced no bins" >&2
     fi
+    # Written last: a stored result holds its key only once its outputs are complete.
+    printf '%s\\n' '${store_key}' > store_key.txt
     """
 }
 
@@ -85,10 +95,12 @@ process BIN_METABAT2 {
     input:
     path(assembly)
     path(jgi_depth)
+    val(store_key)   // from freshStore() in main.nf
 
     output:
     path("metabat_bins.tsv"), emit: bins
     path("bins/"),            emit: fastas
+    path("store_key.txt"),   emit: store_key
 
     script:
     """
@@ -121,6 +133,8 @@ process BIN_METABAT2 {
     if [ ! -s metabat_bins.tsv ]; then
         echo "[WARNING] MetaBAT2 produced no bins" >&2
     fi
+    # Written last: a stored result holds its key only once its outputs are complete.
+    printf '%s\\n' '${store_key}' > store_key.txt
     """
 }
 
@@ -134,10 +148,12 @@ process BIN_MAXBIN2 {
     input:
     path(assembly)
     path(jgi_depth)
+    val(store_key)   // from freshStore() in main.nf
 
     output:
     path("maxbin_bins.tsv"), emit: bins
     path("bins/"),           emit: fastas
+    path("store_key.txt"),   emit: store_key
 
     script:
     """
@@ -179,6 +195,8 @@ process BIN_MAXBIN2 {
     if [ ! -s maxbin_bins.tsv ]; then
         echo "[WARNING] MaxBin2 produced no bins" >&2
     fi
+    # Written last: a stored result holds its key only once its outputs are complete.
+    printf '%s\\n' '${store_key}' > store_key.txt
     """
 }
 
@@ -192,10 +210,12 @@ process BIN_LORBIN {
     input:
     path(assembly)
     path(bams)
+    val(store_key)   // from freshStore() in main.nf
 
     output:
     path("lorbin_bins.tsv"), emit: bins
     path("bins/"),            emit: fastas
+    path("store_key.txt"),   emit: store_key
 
     script:
     """
@@ -244,6 +264,8 @@ process BIN_LORBIN {
     if [ ! -s lorbin_bins.tsv ]; then
         echo "[WARNING] LorBin produced no bins" >&2
     fi
+    # Written last: a stored result holds its key only once its outputs are complete.
+    printf '%s\\n' '${store_key}' > store_key.txt
     """
 }
 
@@ -257,11 +279,13 @@ process BIN_COMEBIN {
     input:
     path(assembly)
     path(bams)
+    val(store_key)   // from freshStore() in main.nf
 
     output:
     path("comebin_bins.tsv"), emit: bins
     path("bins/"),            emit: fastas
     path("status.tsv"),       emit: status, optional: true
+    path("store_key.txt"),   emit: store_key
 
     script:
     """
@@ -315,6 +339,8 @@ process BIN_COMEBIN {
     else
         printf 'status\\nok\\n' > status.tsv
     fi
+    # Written last: a stored result holds its key only once its outputs are complete.
+    printf '%s\\n' '${store_key}' > store_key.txt
     """
 }
 
@@ -328,10 +354,12 @@ process BIN_VAMB {
     input:
     path(assembly)
     path(depths)
+    val(store_key)   // from freshStore() in main.nf
 
     output:
     path("vamb_bins.tsv"), emit: bins
     path("bins/"),         emit: fastas
+    path("store_key.txt"),   emit: store_key
 
     script:
     """
@@ -437,6 +465,8 @@ with open('vamb_abundance.tsv', 'w') as out:
     fi
 
     fi  # end: samples check
+    # Written last: a stored result holds its key only once its outputs are complete.
+    printf '%s\\n' '${store_key}' > store_key.txt
     """
 }
 
@@ -451,11 +481,13 @@ process BIN_VAMB_TAX {
     path(assembly)
     path(depths)
     path(sendsketch_contigs)
+    val(store_key)   // from freshStore() in main.nf
 
     output:
     path("vamb_tax_bins.tsv"), emit: bins
     path("bins/"),             emit: fastas
     path("status.tsv"),        emit: status
+    path("store_key.txt"),   emit: store_key
 
     script:
     """
@@ -615,6 +647,8 @@ with open('vamb_abundance.tsv', 'w') as out:
     fi
     fi  # end: data check
     printf 'status\\tn_classified\\tn_depth_samples\\n%s\\t%s\\t%s\\n' "\$status" "\$n_tax" "\$n_samples" > status.tsv
+    # Written last: a stored result holds its key only once its outputs are complete.
+    printf '%s\\n' '${store_key}' > store_key.txt
     """
 }
 
@@ -1015,9 +1049,12 @@ process CHECKM2 {
 
     input:
     path(bins_dirs, stageAs: 'bins_?')   // collected list of bins/ directories
+    path(checkm2_dmnd)   // the DIAMOND database, resolved once in main.nf (checkm2DmndFile)
+    val(store_key)   // from freshStore() in main.nf
 
     output:
     path("quality_report.tsv"), emit: report
+    path("store_key.txt"),   emit: store_key
 
     script:
     """
@@ -1032,6 +1069,7 @@ process CHECKM2 {
     if [ -z "\$(ls all_bins/*.fa 2>/dev/null)" ]; then
         echo "[WARNING] No bin FASTAs found -- skipping CheckM2" >&2
         printf 'Name\\tCompleteness\\tContamination\\n' > quality_report.tsv
+        printf '%s\\n' '${store_key}' > store_key.txt
         exit 0
     fi
 
@@ -1051,22 +1089,14 @@ process CHECKM2 {
     if [ -z "\$(ls all_bins/*.fa 2>/dev/null)" ]; then
         echo "[WARNING] No bins left after the size filter -- skipping CheckM2" >&2
         printf 'Name\\tCompleteness\\tContamination\\n' > quality_report.tsv
+        printf '%s\\n' '${store_key}' > store_key.txt
         exit 0
     fi
 
     N_BINS=\$(ls all_bins/*.fa | wc -l)
     echo "[INFO] CheckM2: \$N_BINS bins" >&2
 
-    # Resolve database path
-    DB_PATH="${params.checkm2_db}"
-    if [ -d "\$DB_PATH" ]; then
-        DMND_FILE=\$(find "\$DB_PATH" -name '*.dmnd' -type f | head -1)
-        if [ -z "\$DMND_FILE" ]; then
-            echo "[ERROR] No .dmnd file found in \$DB_PATH" >&2
-            exit 1
-        fi
-        DB_PATH="\$DMND_FILE"
-    fi
+    DB_PATH="${checkm2_dmnd}"
 
     # Use /tmp for TMPDIR — CheckM2's Python multiprocessing creates AF_UNIX
     # sockets under TMPDIR, and Nextflow work dir paths can exceed the 108-char
@@ -1098,5 +1128,7 @@ SHIM
         --database_path "\$DB_PATH"
 
     cp checkm2_out/quality_report.tsv .
+    # Written last: a stored result holds its key only once its outputs are complete.
+    printf '%s\\n' '${store_key}' > store_key.txt
     """
 }

@@ -7,6 +7,8 @@ set -euo pipefail
 #
 # Creates a storeDir structure from an existing results directory.
 # Once seeded, the pipeline can use --store_dir to skip all completed processes.
+# Binner and CheckM2 results linked here have no store_key.txt: the pipeline cannot tell what
+# they were built from, so the first run moves them aside to binning/<tool>.stale and reruns them.
 #
 # Usage:
 #   ./seed-store-dir.sh [--mode hardlink|symlink|copy] <results_dir> <store_dir>

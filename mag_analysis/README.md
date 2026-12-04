@@ -121,10 +121,39 @@ are unchanged. They also rerun when the process script or container changes. Wha
 - on a full run, a requested MAGScoT or Binette whose database is missing now stops the run at the
   start, naming the path, instead of failing its task later. `--binners_only` never looks them up.
 
-Still unresolved: the binners themselves and CheckM2 keep using `--store_dir`, which is keyed
-on output files only. A stored binner result is reused even if the assembly or depths changed,
-and a stored CheckM2 result is reused even if DAS Tool's bins changed. Only the consensus steps
-are fresh by construction.
+### Caching of the binners and CheckM2
+
+The binners (SemiBin2, MetaBAT2, MaxBin2, LorBin, COMEBin, VAMB, taxVAMB) and CheckM2 keep their
+results in `--store_dir`. Each stored result carries `store_key.txt`, a SHA-256 over what it was
+built from. At the start of a run (CheckM2 and taxVAMB: once their inputs exist) the key is
+recomputed; a stored result with a different key, or with none, is moved to
+`<store>/binning/<tool>.stale` (an earlier `.stale` is deleted, with a warning naming it) and the step reruns. The key covers:
+
+| Step | Inputs in the key |
+|------|-------------------|
+| all | the process definition in `modules/binning.nf`; the conda spec of its environment (`envs/merged/binning.yml`, `envs/comebin.yml`, `envs/vamb.yml` or `envs/merged/quality.yml`) |
+| MetaBAT2 | assembly bytes, depth table bytes, `--metabat_min_cls` |
+| MaxBin2, VAMB | assembly bytes, depth table bytes |
+| taxVAMB | assembly bytes, depth table bytes, SendSketch per-contig taxonomy bytes |
+| SemiBin2, COMEBin | assembly bytes, the BAMs |
+| LorBin | assembly bytes, the BAMs, `--lorbin_min_length` |
+| CheckM2 | the bytes of every file in every bin directory it scores, `--checkm2_max_bin_bp`, the one DIAMOND file it uses (`--checkm2_db`, or the first `.dmnd` under it by path), keyed like a BAM |
+
+The BAMs and the CheckM2 database are keyed on each file's name, size and first and last MiB,
+not their full content: reading them in full on each run would take too long. A remapped BAM differs in size or in those
+blocks in practice, but a rewrite that keeps both is not detected. Neither the GPU/CPU choice
+nor the thread count is in the key. A tool whose version changes inside the container without a
+change to its conda spec is not detected either.
+
+The key is also a task input, so without `--store_dir`, `-resume` reruns these steps on the same
+changes. A stored result also counts as stale when it is incomplete: CheckM2 without its report,
+or a binner whose assignment table names a bin with no FASTA in `bins/` (VAMB and taxVAMB may
+store clusters with no FASTA at all). Stores are moved aside only after every check that can stop
+the run has passed, and never under `-preview`. Costs: each run reads the assembly and depth table
+in full to hash them, and a run that reaches CheckM2 reads every bin FASTA. Results stored before keys were
+introduced, and results linked in by `seed-store-dir.sh`, have no key, so the first run that uses
+the store moves them aside and recomputes them. A COMEBin result moved aside is recomputed only
+where COMEBin is allowed to run (a GPU, or `--comebin_on_cpu`).
 
 ### binning/binner_status.tsv
 
