@@ -495,12 +495,14 @@ process BIN_VAMB_TAX {
 
     # Convert sendsketch per-contig GTDB taxonomy to VAMB format
     # sendsketch: contig_id\tstatus\tANI\tref_name\td__X;p__Y;...
-    # VAMB expects: contigname\tDomain;Phylum;Class;... (canonical prefix truncated at
-    # first empty rank; empty prediction column maps unclassified contigs to root).
+    # VAMB expects: contigname\tDomain;Phylum;Class;... truncated at the first empty rank;
+    # an empty prediction column maps unclassified contigs to root. GTDB rank prefixes
+    # (d__, p__, ...) are kept: GTDB reuses placeholder names at adjacent ranks
+    # (o__SC72;f__SC72), and VAMB rejects a name that appears at more than one rank.
     python3 -c "
 import sys
 
-# 1. Read sendsketch taxonomy (classified rows only; truncate at first missing rank)
+# 1. Read sendsketch taxonomy (classified rows only; keep rank prefixes; truncate at first missing rank)
 tax = {}
 with open('${sendsketch_contigs}') as f:
     f.readline()  # skip header
@@ -516,9 +518,7 @@ with open('${sendsketch_contigs}') as f:
         ranks = []
         for rank in lineage.split(';'):
             rank = rank.strip()
-            if '__' in rank:
-                rank = rank.split('__', 1)[1].strip()
-            if not rank:
+            if not rank or ('__' in rank and not rank.split('__', 1)[1].strip()):
                 break
             ranks.append(rank)
         if ranks:
