@@ -351,6 +351,8 @@ process BIN_COMEBIN {
 // the dropped contigs stay unbinned. A separate process, so the VAMB processes' source and store
 // keys are unchanged: the keys digest the original assembly and depths, and the filter is a pure
 // function of them. Changing what this filter keeps therefore needs a store-key change too.
+// Inputs may be gzipped; outputs are always plain, because the VAMB processes read the depth
+// table (and BIN_VAMB_TAX the assembly) with plain open().
 // An assembly with no informative contig at all fails here with a message.
 process VAMB_INPUT {
     tag "vamb_input"
@@ -362,9 +364,9 @@ process VAMB_INPUT {
     path(depths)
 
     output:
-    path("vamb_input/${assembly.name}"), emit: assembly
-    path("vamb_input/${depths.name}"),   emit: depths
-    path("vamb_dropped.txt"),            emit: dropped
+    path("vamb_input/assembly.fna"), emit: assembly
+    path("vamb_input/depths.tsv"),   emit: depths
+    path("vamb_dropped.txt"),        emit: dropped
 
     script:
     """
@@ -373,15 +375,14 @@ process VAMB_INPUT {
 import gzip, re, sys
 
 asm, dep = '${assembly}', '${depths}'
-out_asm, out_dep = 'vamb_input/${assembly.name}', 'vamb_input/${depths.name}'
+out_asm, out_dep = 'vamb_input/assembly.fna', 'vamb_input/depths.tsv'
 kmer = re.compile(rb'[ACGTacgt]{4}')
 
-def opener(path, mode):
+def opener(path, mode):   # reads plain or gzipped input; writes plain
+    gz = False
     if 'r' in mode:
         with open(path, 'rb') as fh:
             gz = fh.read(2) == b'\\x1f\\x8b'
-    else:
-        gz = path.endswith('.gz')
     return gzip.open(path, mode) if gz else open(path, mode)
 
 def records(path):
