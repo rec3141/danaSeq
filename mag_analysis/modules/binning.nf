@@ -344,6 +344,92 @@ process BIN_COMEBIN {
     """
 }
 
+// VAMB stops on any contig of at least -m bases whose tetranucleotide profile is all zeros, i.e.
+// one with no four consecutive A/C/G/T (either case; line breaks do not interrupt a run), such as
+// an all-N contig in a CAMI gold-standard assembly. This drops those contigs from the assembly
+// and from the depth table, keeping the order of both, so the VAMB processes get matching inputs;
+// the dropped contigs stay unbinned. A separate process, so the VAMB processes' source and store
+// keys are unchanged: the keys digest the original assembly and depths, and the filter is a pure
+// function of them. Changing what this filter keeps therefore needs a store-key change too.
+// Inputs may be gzipped; outputs are always plain, because the VAMB processes read the depth
+// table (and BIN_VAMB_TAX the assembly) with plain open().
+// An assembly with no informative contig at all fails here with a message.
+process VAMB_INPUT {
+    tag "vamb_input"
+    label 'process_low'
+    conda "${projectDir}/conda-envs/dana-mag-vamb"
+
+    input:
+    path(assembly)
+    path(depths)
+
+    output:
+    path("vamb_input/assembly.fna"), emit: assembly
+    path("vamb_input/depths.tsv"),   emit: depths
+    path("vamb_dropped.txt"),        emit: dropped
+
+    script:
+    """
+    mkdir -p vamb_input
+    python3 - <<'PYEOF'
+import gzip, re, sys
+
+asm, dep = '${assembly}', '${depths}'
+out_asm, out_dep = 'vamb_input/assembly.fna', 'vamb_input/depths.tsv'
+kmer = re.compile(rb'[ACGTacgt]{4}')
+
+def opener(path, mode):   # reads plain or gzipped input; writes plain
+    gz = False
+    if 'r' in mode:
+        with open(path, 'rb') as fh:
+            gz = fh.read(2) == b'\\x1f\\x8b'
+    return gzip.open(path, mode) if gz else open(path, mode)
+
+def records(path):
+    head, seq = None, []
+    with opener(path, 'rb') as fh:
+        for line in fh:
+            if line.startswith(b'>'):
+                if head is not None:
+                    yield head, seq
+                head, seq = line, []
+            else:
+                seq.append(line)
+    if head is not None:
+        yield head, seq
+
+dropped, kept = [], 0
+with opener(out_asm, 'wb') as out:
+    for head, seq in records(asm):
+        name = head[1:].split()[0].decode() if head[1:].split() else ''
+        if kmer.search(b''.join(l.rstrip(b'\\r\\n') for l in seq)):
+            out.write(head)
+            out.writelines(seq)
+            kept += 1
+        else:
+            dropped.append(name)
+
+with open('vamb_dropped.txt', 'w') as out:
+    out.writelines(n + '\\n' for n in dropped)
+
+drop = set(dropped)
+rows_in = rows_out = 0
+with opener(dep, 'rt') as fh, opener(out_dep, 'wt') as out:
+    out.write(fh.readline())   # header
+    for line in fh:
+        rows_in += 1
+        if line.split('\\t', 1)[0].rstrip('\\r\\n') not in drop:
+            out.write(line)
+            rows_out += 1
+
+print(f'[INFO] VAMB input: {kept} contigs kept, {len(dropped)} with no A/C/G/T 4-mer dropped; '
+      f'depth rows {rows_out} of {rows_in}', file=sys.stderr)
+if kept == 0:
+    sys.exit('[ERROR] VAMB input: no contig has an A/C/G/T 4-mer; VAMB cannot bin this assembly')
+PYEOF
+    """
+}
+
 process BIN_VAMB {
     tag "vamb"
     label 'process_gpu'
