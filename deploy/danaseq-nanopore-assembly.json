@@ -1,9 +1,9 @@
 {
   "image": "danaseq-nanopore-assembly",
-  "digest": "sha256:750a28676badaa2fecd5b6d1c2b9b41ee2f763edf3a28729f8ad01cf11c4f8bd",
-  "commit": "2e32eee081cdc065d06ae5d286b96297ccdc8ebf",
-  "base_digest": "sha256:87faddf3b4428cb7150bd24c7603233dc4ab96779986acadd87c826bf2d62614",
-  "built": "2026-12-04T06:02:07Z",
-  "sif": "oras://ghcr.io/rec3141/danaseq-nanopore-assembly:sif-2e32eee081cdc065d06ae5d286b96297ccdc8ebf",
-  "sif_sha256": "85d8db83b4df516ba81ce547aa360d36b02e40c688bf32abdfde41ce081c0d0b"
+  "digest": "sha256:6d391d1014c07fdd6239dc109d080a0599251d4edd19857ed79feceb27702ad8",
+  "commit": "a769e7e518413797134aea043b615256b85fc6b6",
+  "base_digest": "sha256:2b42552541cfa06bbcf6cca47f83c53324f055d96c53234c8ec576d0a1a21a36",
+  "built": "2026-12-10T22:47:16Z",
+  "sif": "oras://ghcr.io/rec3141/danaseq-nanopore-assembly:sif-a769e7e518413797134aea043b615256b85fc6b6",
+  "sif_sha256": "73937d720b8820f18b41fca487901f3ad9c4d3a574f0f8562f51b37c0561b015"
 }
