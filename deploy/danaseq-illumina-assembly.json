@@ -1,9 +1,9 @@
 {
   "image": "danaseq-illumina-assembly",
-  "digest": "sha256:72b39985e8b9dd738629aaad5895627eb18861cd9b6a11100b1a2248f6374412",
-  "commit": "6bf98c995f90a8f5e85809f595c59a360f9bb820",
-  "base_digest": "sha256:87faddf3b4428cb7150bd24c7603233dc4ab96779986acadd87c826bf2d62614",
-  "built": "2026-12-10T17:00:39Z",
-  "sif": "oras://ghcr.io/rec3141/danaseq-illumina-assembly:sif-6bf98c995f90a8f5e85809f595c59a360f9bb820",
-  "sif_sha256": "ae6e7713a00779da286d247d9ebc1fc7cb9c9ba51d526423e723e381eb69d940"
+  "digest": "sha256:d1a04f3d503137f9e5108a265fd121cb8b098cf30cef5fc73100226680d42e0e",
+  "commit": "a769e7e518413797134aea043b615256b85fc6b6",
+  "base_digest": "sha256:2b42552541cfa06bbcf6cca47f83c53324f055d96c53234c8ec576d0a1a21a36",
+  "built": "2026-12-10T22:47:21Z",
+  "sif": "oras://ghcr.io/rec3141/danaseq-illumina-assembly:sif-a769e7e518413797134aea043b615256b85fc6b6",
+  "sif_sha256": "1cd3398cc57551612d29523c1facf93dbeae56a56a002d34f60f7cceb8bc77cb"
 }
