@@ -80,6 +80,60 @@ def extract_vamb_tax_converter(sendsketch_tsv: Path, assembly_fa: Path) -> str:
 class BinVambTaxConversionTests(unittest.TestCase):
     """BIN_VAMB_TAX maps unclassified contigs to empty root and truncates lineages at missing ranks."""
 
+    def assert_vamb_accepts(self, lines):
+        """Run VAMB's own assert_unambiguous_ranks on converter output (no taxon at more than one depth)."""
+        if not LOCAL_VAMB_TAX.is_file():
+            return  # VAMB not installed here (as in CI); the exact-output assertions still apply
+        tax_lines = LOCAL_VAMB_TAX.read_text(encoding="utf-8").splitlines()
+        idx = next(i for i, ln in enumerate(tax_lines) if ln.startswith("def assert_unambiguous_ranks"))
+        ns: dict[str, object] = {"Union": Union}
+
+        class DummyContigTax:
+            def __init__(self, ranks: list[str]) -> None:
+                self.ranks = ranks
+
+        class DummyTax:
+            def __init__(self, items: list[DummyContigTax]) -> None:
+                self.contig_taxonomies = items
+
+        ns["ContigTaxonomy"] = DummyContigTax
+        ns["Taxonomy"] = DummyTax
+        ns["PredictedTaxonomy"] = DummyTax
+        exec("\n".join(tax_lines[idx:]), ns)
+        parsed = []
+        for ln in lines[1:]:
+            pred = ln.split("\t", 1)[1]
+            parsed.append(DummyContigTax([] if pred == "" else pred.split(";")))
+        ns["assert_unambiguous_ranks"](DummyTax(parsed))
+
+    def test_gtdb_placeholder_reused_at_adjacent_ranks_stays_unambiguous(self):
+        # GTDB reuses placeholder names at adjacent ranks (o__SC72;f__SC72, g__UMGS1783;s__UMGS1783 sp...).
+        # Without rank prefixes VAMB rejects these as one name at two ranks.
+        with tempfile.TemporaryDirectory(prefix="danaseq_c02_f6_gtdbdup_") as tmp:
+            d = Path(tmp)
+            sendsketch_tsv = d / "sendsketch_contigs.tsv"
+            sendsketch_tsv.write_text(
+                "contig_id\tstatus\tANI\tref_name\tlineage\n"
+                "c1\tC\t97.00\tRef1\td__Bacteria;p__Bacillota_A;c__Clostridia;o__SC72;f__SC72;g__UMGS1783;s__UMGS1783 sp000\n"
+                "c2\tC\t96.00\tRef2\td__Bacteria;p__Bacillota_A;c__Clostridia;o__SC72;f__SC72\n",
+                encoding="utf-8",
+            )
+            assembly = d / "assembly.fa"
+            assembly.write_text(">c1\nACGT\n>c2\nACGT\n", encoding="utf-8")
+            conv_py = extract_vamb_tax_converter(sendsketch_tsv, assembly)
+            res = subprocess.run([sys.executable, "-B", "-c", conv_py], cwd=d, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            lines = (d / "vamb_taxonomy.tsv").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                lines,
+                [
+                    "contigs\tpredictions",
+                    "c1\td__Bacteria;p__Bacillota_A;c__Clostridia;o__SC72;f__SC72;g__UMGS1783;s__UMGS1783 sp000",
+                    "c2\td__Bacteria;p__Bacillota_A;c__Clostridia;o__SC72;f__SC72",
+                ],
+            )
+            self.assert_vamb_accepts(lines)
+
     def test_unclassified_maps_to_empty_and_missing_rank_truncates_unambiguously(self):
         with tempfile.TemporaryDirectory(prefix="danaseq_c02_f6_") as tmp:
             d = Path(tmp)
@@ -129,34 +183,13 @@ class BinVambTaxConversionTests(unittest.TestCase):
                 [
                     "contigs\tpredictions",
                     "c1\t",
-                    "c2\tBacteria;Bacillota",
-                    "c3\tBacteria;Bacillota;Bacilli;Bacillales",
+                    "c2\td__Bacteria;p__Bacillota",
+                    "c3\td__Bacteria;p__Bacillota;c__Bacilli;o__Bacillales",
                 ],
             )
 
-            # Verify VAMB's rank-tree invariant directly (no taxon appears at multiple depths).
-            if LOCAL_VAMB_TAX.is_file():
-                tax_lines = LOCAL_VAMB_TAX.read_text(encoding="utf-8").splitlines()
-                idx = next(i for i, ln in enumerate(tax_lines) if ln.startswith("def assert_unambiguous_ranks"))
-                ns: dict[str, object] = {"Union": Union}
-
-                class DummyContigTax:
-                    def __init__(self, ranks: list[str]) -> None:
-                        self.ranks = ranks
-
-                class DummyTax:
-                    def __init__(self, items: list[DummyContigTax]) -> None:
-                        self.contig_taxonomies = items
-
-                ns["ContigTaxonomy"] = DummyContigTax
-                ns["Taxonomy"] = DummyTax
-                ns["PredictedTaxonomy"] = DummyTax
-                exec("\n".join(tax_lines[idx:]), ns)
-                parsed = []
-                for ln in lines[1:]:
-                    pred = ln.split("\t", 1)[1]
-                    parsed.append(DummyContigTax([] if pred == "" else pred.split(";")))
-                ns["assert_unambiguous_ranks"](DummyTax(parsed))
+            # VAMB's rank-tree invariant, checked with VAMB's own code.
+            self.assert_vamb_accepts(lines)
 
     def test_zero_classified_contigs_skips_vamb_invocation_cleanly(self):
         with tempfile.TemporaryDirectory(prefix="danaseq_c02_f6_allu_") as tmp:
@@ -219,7 +252,7 @@ class BinVambTaxConversionTests(unittest.TestCase):
                 lines,
                 [
                     "contigs\tpredictions",
-                    "c1\tBacteria;Bacillota;Bacilli;Bacillales;Bacillaceae;Bacillus;Bacillus subtilis",
+                    "c1\td__Bacteria;p__Bacillota;c__Bacilli;o__Bacillales;f__Bacillaceae;g__Bacillus;s__Bacillus subtilis",
                 ],
             )
 
