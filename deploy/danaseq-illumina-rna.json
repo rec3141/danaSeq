@@ -1,9 +1,9 @@
 {
   "image": "danaseq-illumina-rna",
-  "digest": "sha256:a97dfad0492c42b76a4205b4bc211780403905ac4eb37e7650c07a24249287ce",
+  "digest": "sha256:7e69b8b9b38803d2677d6d8035ad16e60e9981bca659207ab0b672cf4201a64b",
   "commit": "a769e7e518413797134aea043b615256b85fc6b6",
-  "base_digest": "sha256:87faddf3b4428cb7150bd24c7603233dc4ab96779986acadd87c826bf2d62614",
-  "built": "2026-12-10T22:37:55Z",
+  "base_digest": "sha256:2b42552541cfa06bbcf6cca47f83c53324f055d96c53234c8ec576d0a1a21a36",
+  "built": "2026-12-10T22:47:47Z",
   "sif": "oras://ghcr.io/rec3141/danaseq-illumina-rna:sif-a769e7e518413797134aea043b615256b85fc6b6",
-  "sif_sha256": "37fed10f332210572b1b225ea400ff85c92445eebf20ad6c574c6a63f8db0c4b"
+  "sif_sha256": "df25837407222b75d81b9d51dd7cde0dfd3cc3de13a32fbef38456e603a8a3d3"
 }
