@@ -1,8 +1,6 @@
 {
   "image": "danaseq-mag-analysis",
-  "digest": "sha256:1fa37e1166f94fa036add908f65826ce59e2f34550aab6adc6f12d3b3eec5979",
-  "commit": "1c62c18c0e49dd1e02f1e1e8368c43ee2855b7e8",
-  "built": "2026-12-04T06:18:04Z",
-  "sif": "oras://ghcr.io/rec3141/danaseq-mag-analysis:sif-1c62c18c0e49dd1e02f1e1e8368c43ee2855b7e8",
-  "sif_sha256": "d0dc0490ea7d26bd3b2e92113ce136b55587a75cc6fe6dd84081f187d604d3f3"
+  "digest": "sha256:b79f045d4aa94a922e3d1eff28b56192c6c24218b352e910857885f38b415a0a",
+  "commit": "4e7dc2f6f4e1c53ea4d77ca8071472601982a2dd",
+  "built": "2026-12-10T17:19:53Z"
 }
