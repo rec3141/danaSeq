@@ -445,6 +445,7 @@ include { BIN_METABAT2 }        from './modules/binning'
 include { BIN_MAXBIN2 }         from './modules/binning'
 include { BIN_LORBIN }          from './modules/binning'
 include { BIN_COMEBIN }         from './modules/binning'
+include { VAMB_INPUT }          from './modules/binning'
 include { BIN_VAMB }            from './modules/binning'
 include { BIN_VAMB_TAX }        from './modules/binning'
 include { DASTOOL_CONSENSUS }   from './modules/binning'
@@ -880,8 +881,13 @@ workflow {
         )
     }
 
+    // VAMB_INPUT drops contigs VAMB cannot profile (see modules/binning.nf); one run serves both.
+    if (params.run_vamb || vamb_tax_enabled) {
+        VAMB_INPUT(ch_assembly, ch_depths)
+    }
+
     if (params.run_vamb) {
-        BIN_VAMB(ch_assembly, ch_depths,
+        BIN_VAMB(VAMB_INPUT.out.assembly, VAMB_INPUT.out.depths,
             storeAfterChecks('binning/vamb', storeKey('BIN_VAMB', 'vamb', [asm_digest, depth_digest])))
         ch_binner_results = ch_binner_results.mix(
             BIN_VAMB.out.bins.map { ['vamb', it] }
@@ -894,8 +900,8 @@ workflow {
             return []
         }.filter { it }
         BIN_VAMB_TAX(
-            ch_assembly,
-            ch_depths,
+            VAMB_INPUT.out.assembly,
+            VAMB_INPUT.out.depths,
             ch_vamb_tax_in,
             ch_vamb_tax_in.map { tax ->
                 freshStore('binning/vamb_tax', storeKey('BIN_VAMB_TAX', 'vamb', [asm_digest, depth_digest, fileContentDigest(tax)]))
