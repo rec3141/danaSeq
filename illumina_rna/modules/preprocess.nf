@@ -92,8 +92,8 @@ process QC_READS {
 
 process HUMAN_INDEX {
     // strobealign index of the (masked) human reference, built once.
-    // (BBMap 40.05's index builder livelocks in IndexMaker4 in this image,
-    // which took removehuman.sh down with it.)
+    // (BBMap 40.05's index builder livelocks in IndexMaker4, which takes
+    // removehuman.sh down with it; the envs pin bbmap>=40.06.)
     label 'process_map'
     label 'env_align'
     conda "${projectDir}/conda-envs/dana-illumina-rna-bbmap"
