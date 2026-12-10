@@ -79,6 +79,59 @@ process CLUMPIFY {
     """
 }
 
+// CLUMPIFY for a single-end sample (main.nf --allow_single_end): one file in,
+// one plain (not interleaved) file out, with the same header check and fallback.
+process CLUMPIFY_SE {
+    tag "${meta.id}"
+    cpus   { cpusFor(reads, 4, 2, params.assembly_cpus) }
+    memory { memFor(reads, 8, 16, params.assembly_memory) }
+    conda "${projectDir}/conda-envs/dana-illumina-mag-bbmap"
+    publishDir { "${params.outdir}/preprocess/${meta.id}" }, mode: 'copy', pattern: '*.fq.gz'
+    storeDir { params.store_dir ? "${params.store_dir}/preprocess/${meta.id}" : null }
+
+    input:
+    tuple val(meta), path(reads)
+
+    output:
+    tuple val(meta), path("${meta.id}.clumped.fq.gz"), emit: reads
+
+    script:
+    def xmx = task.memory ? "-Xmx${(task.memory.toGiga() * 0.85).intValue()}g" : ""
+    """
+    # Optical dedup only for native Illumina headers (see CLUMPIFY).
+    first_tok=\$(zcat "${reads}" 2>/dev/null | head -1 | awk '{print \$1}')
+    ncolons=\$(printf '%s' "\$first_tok" | tr -cd ':' | wc -c | tr -d ' ')
+    if [ "\${ncolons:-0}" -ge 6 ]; then
+        dedupe_opt="optical"
+    else
+        dedupe_opt=""
+    fi
+
+    input_size=\$(stat -c%s "${reads}" 2>/dev/null || echo 0)
+    timeout_sec=\$(( input_size / 1073741824 * 300 + 120 ))
+
+    set +e
+    timeout \${timeout_sec} clumpify.sh ${xmx} \\
+        in="${reads}" interleaved=f \\
+        out="${meta.id}.clumped.fq.gz" \\
+        dedupe \$dedupe_opt \\
+        ow=t \\
+        t=${task.cpus}
+    clump_exit=\$?
+    set -e
+
+    if [ \$clump_exit -ne 0 ] || [ ! -s "${meta.id}.clumped.fq.gz" ]; then
+        echo "[WARNING] Clumpify failed (exit \$clump_exit) — passing reads through undeduplicated" >&2
+        reformat.sh ${xmx} in="${reads}" interleaved=f out="${meta.id}.clumped.fq.gz" ow=t
+    fi
+
+    if [ ! -s "${meta.id}.clumped.fq.gz" ]; then
+        echo "[ERROR] Clumpify/reformat produced empty output for ${meta.id}" >&2
+        exit 1
+    fi
+    """
+}
+
 process FILTER_BY_TILE {
     tag "${meta.id}"
     cpus   { cpusFor(reads, 4, 2, params.assembly_cpus) }
@@ -113,7 +166,7 @@ process FILTER_BY_TILE {
             in="${reads}" \\
             out="${meta.id}.filtered_by_tile.fq.gz" \\
             ow=t \\
-            t=${task.cpus}
+            t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
         fbt_exit=\$?
         set -e
         if [ \$fbt_exit -ne 0 ] || [ ! -s "${meta.id}.filtered_by_tile.fq.gz" ]; then
@@ -153,7 +206,7 @@ process BBDUK_TRIM {
         ref=adapters \\
         ftm=5 ordered \\
         ow=t \\
-        t=${task.cpus}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
 
     if [ ! -s "${meta.id}.trimmed.fq.gz" ]; then
         echo "[ERROR] bbduk trim produced empty output for ${meta.id}" >&2
@@ -187,7 +240,7 @@ process BBDUK_FILTER {
         entropy=0.95 \\
         ordered cardinality \\
         ow=t \\
-        t=${task.cpus}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
 
     if [ ! -s "${meta.id}.filtered.fq.gz" ]; then
         echo "[ERROR] bbduk filter produced empty output for ${meta.id}" >&2
@@ -223,7 +276,7 @@ process REMOVE_HUMAN {
         outu="${meta.id}.nohuman.fq.gz" \\
         outm="${meta.id}.human_contam.fq.gz" \\
         path="${params.human_ref}" \\
-        t=${task.cpus}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
 
     if [ ! -s "${meta.id}.nohuman.fq.gz" ]; then
         echo "[ERROR] Human removal produced empty output for ${meta.id}" >&2
@@ -246,6 +299,16 @@ process FASTQC {
     tuple val(meta), path("*.html"), path("*.zip"), emit: reports
 
     script:
+    if (meta.single_end) {
+        """
+        cp "${reads}" se.fq.gz
+        fastqc -t ${task.cpus} --noextract -o . se.fq.gz
+
+        for f in *.html *.zip; do
+            mv "\$f" "${meta.id}.\$f"
+        done
+        """
+    } else
     """
     # FastQC expects separate files, not interleaved — deinterleave first
     reformat.sh in="${reads}" out1=r1.fq.gz out2=r2.fq.gz ow=t

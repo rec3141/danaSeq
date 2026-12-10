@@ -914,6 +914,78 @@ class LiveAndIlluminaHighsTest(unittest.TestCase):
                 res_rna.stdout,
             )
 
+    def _run_asm_discovery(self, root: Path, files, extra_args=()):
+        """Run illumina_assembly's discoverReads() on empty gzipped files; return the CompletedProcess."""
+        nf_bin = _install_offline_nextflow(root / "nextflow")
+        inp = root / "reads"
+        inp.mkdir()
+        for fn in files:
+            with gzip.open(inp / fn, "wt") as gz:
+                gz.write(f"@{fn}\nACGT\n+\nIIII\n")
+        asm_nf = (REPO_ROOT / "illumina_assembly" / "main.nf").read_text()
+        wf = root / "asm_se.nf"
+        wf.write_text(
+            f'params.input = "{inp}"\nparams.allow_single_end = false\n\n'
+            + self._extract_groovy_functions(asm_nf)
+            + "\n\nworkflow {\n"
+            + "    def s = discoverReads()\n"
+            + '    println("ASM_SAMPLES:" + s.collect { meta, r1, r2 -> '
+            + '"${meta.id}<-${r1.name}:${r2 ? r2.name : \'-\'}:${meta.single_end ? \'se\' : \'pe\'}" }.join(","))\n'
+            + "}\n"
+        )
+        return subprocess.run(
+            [str(nf_bin), "run", str(wf), *extra_args],
+            cwd=str(root),
+            env=_nxf_env(root / "nxf"),
+            capture_output=True,
+            text=True,
+            timeout=35,
+        )
+
+    # A truncated transfer: one full pair, a sample with only R1, another with only R2.
+    SE_FILES = (
+        "R-02_D2ABR3_S36_L002_R1_001.fastq.gz",
+        "R-02_D2ABR3_S36_L002_R2_001.fastq.gz",
+        "D-10_D1MUIWR2_S22_L002_R1_001.fastq.gz",
+        "D-07_D1MCTD15m_S21_L002_R2_001.fastq.gz",
+    )
+
+    def test_f10_orphan_mates_fail_without_allow_single_end(self):
+        """A file with no mate (R1 or R2) fails loudly by default and names --allow_single_end."""
+        for files, mate in ((self.SE_FILES[:3], "R2"), (self.SE_FILES[:2] + self.SE_FILES[3:], "R1")):
+            with tempfile.TemporaryDirectory(prefix="f10-off-") as tmp:
+                res = self._run_asm_discovery(Path(tmp), files)
+                out = res.stdout + "\n" + res.stderr
+                self.assertNotEqual(res.returncode, 0, out)
+                self.assertIn(f"Missing {mate} mate", out)
+                self.assertIn("--allow_single_end", out)
+
+    def test_f10_allow_single_end_makes_orphans_single_end_samples(self):
+        """With --allow_single_end an orphan R1 or R2 becomes a single-end sample named as its pair would be."""
+        with tempfile.TemporaryDirectory(prefix="f10-on-") as tmp:
+            res = self._run_asm_discovery(Path(tmp), self.SE_FILES, ["--allow_single_end"])
+            out = res.stdout + "\n" + res.stderr
+            self.assertEqual(res.returncode, 0, out)
+            self.assertIn(
+                "ASM_SAMPLES:"
+                "D-07_D1MCTD15m<-D-07_D1MCTD15m_S21_L002_R2_001.fastq.gz:-:se,"
+                "D-10_D1MUIWR2<-D-10_D1MUIWR2_S22_L002_R1_001.fastq.gz:-:se,"
+                "R-02_D2ABR3<-R-02_D2ABR3_S36_L002_R1_001.fastq.gz:R-02_D2ABR3_S36_L002_R2_001.fastq.gz:pe",
+                res.stdout,
+            )
+
+    def test_f10_control_allow_single_end_leaves_complete_pairs_and_r2_only_dir(self):
+        """Control: complete pairs stay paired under the flag; a directory of only R2 files is accepted with it."""
+        with tempfile.TemporaryDirectory(prefix="f10-ctrl-") as tmp:
+            res = self._run_asm_discovery(Path(tmp), self.SE_FILES[:2], ["--allow_single_end"])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("ASM_SAMPLES:R-02_D2ABR3<-R-02_D2ABR3_S36_L002_R1_001.fastq.gz:"
+                          "R-02_D2ABR3_S36_L002_R2_001.fastq.gz:pe", res.stdout)
+        with tempfile.TemporaryDirectory(prefix="f10-r2only-") as tmp:
+            res = self._run_asm_discovery(Path(tmp), self.SE_FILES[3:], ["--allow_single_end"])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("ASM_SAMPLES:D-07_D1MCTD15m<-D-07_D1MCTD15m_S21_L002_R2_001.fastq.gz:-:se", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

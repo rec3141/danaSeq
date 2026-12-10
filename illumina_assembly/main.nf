@@ -46,6 +46,10 @@ def helpMessage() {
 
     Mode:
       --coassembly       Co-assemble all samples together (default: per-sample assembly)
+      --allow_single_end Use a file with no mate as a single-end sample instead of
+                         failing. Single-end samples skip bbmerge (ecco, merging) and
+                         metaSPAdes, and go to Tadpole, Megahit and SPAdes as single
+                         reads. [default: false]
 
     Preprocessing:
       --min_readlen N    Minimum read length after trimming [default: 70]
@@ -114,6 +118,7 @@ def validateParams() {
 // ============================================================================
 
 include { CLUMPIFY }               from './modules/preprocess'
+include { CLUMPIFY_SE }            from './modules/preprocess'
 include { FILTER_BY_TILE }         from './modules/preprocess'
 include { BBDUK_TRIM }             from './modules/preprocess'
 include { BBDUK_FILTER }           from './modules/preprocess'
@@ -153,15 +158,29 @@ def discoverReads() {
         error "ERROR: --input directory does not exist: ${params.input}\nRun with --help for usage."
     }
 
+    // A mate token is the last _R1/_R2 before the extension; earlier ones are
+    // part of the sample name (cohort_R2_sub3_R1_001 is an R1).
+    def isR2 = { f -> f.name.toString() =~ /_R2(?:_(?!.*_R[12](?:_|\.|$))[^\/]*)?\.f(?:ast)?q(?:\.gz)?$/ }
     def r1_files = (file("${params.input}/*_R1_*.fastq.gz") +
-                    file("${params.input}/*_R1.fastq.gz")).unique().findAll { r1 ->
-        !(r1.name.toString() =~ /_R2(?:_(?!.*_R[12](?:_|\.|$))[^\/]*)?\.f(?:ast)?q(?:\.gz)?$/)
-    }
-    if (!r1_files) {
+                    file("${params.input}/*_R1.fastq.gz")).unique().findAll { !isR2(it) }
+    def r2_files = (file("${params.input}/*_R2_*.fastq.gz") +
+                    file("${params.input}/*_R2.fastq.gz")).unique().findAll { isR2(it) }
+    if (!r1_files && !(params.allow_single_end && r2_files)) {
         error "ERROR: No *_R1_*.fastq.gz files found in ${params.input}.\nRun with --help for usage."
     }
 
+    // A file with no mate is an error unless --allow_single_end, which makes it
+    // a single-end sample: [id:, single_end: true], reads, null.
+    def orphan = { f, mate ->
+        if (!params.allow_single_end) {
+            error "ERROR: Missing ${mate} mate for ${f}.\n" +
+                  "Pass --allow_single_end to assemble unpaired files as single-end samples."
+        }
+        log.warn "No ${mate} mate for ${f.name}: using it as a single-end sample"
+    }
+
     def samples = []
+    def paired_r2 = [] as Set
     r1_files.each { r1 ->
         def name = r1.name.toString()
         def sample_id = deriveSampleId(name)
@@ -169,10 +188,22 @@ def discoverReads() {
             ? name.replaceFirst(/(.*)_R1_/, '$1_R2_')
             : name.replaceFirst(/_R1(\.fastq\.gz)$/, '_R2$1')
         def r2 = r1.resolveSibling(r2_name)
-        if (!r2.exists()) {
-            error "ERROR: Missing R2 mate for ${r1} (expected ${r2})."
+        if (r2.exists()) {
+            samples << [sample_id, r1, r2]
+            paired_r2 << r2.name.toString()
+        } else {
+            orphan(r1, 'R2')
+            samples << [sample_id, r1, null]
         }
-        samples << [sample_id, r1, r2]
+    }
+    r2_files.findAll { !(it.name.toString() in paired_r2) }.each { r2 ->
+        orphan(r2, 'R1')
+        // Name it as its R1 would be, so both mates of a sample get one ID.
+        def name = r2.name.toString()
+        def as_r1 = (name =~ /_R2_/)
+            ? name.replaceFirst(/(.*)_R2_/, '$1_R1_')
+            : name.replaceFirst(/_R2(\.fastq\.gz)$/, '_R1$1')
+        samples << [deriveSampleId(as_r1), r2, null]
     }
 
     def dups = samples.countBy { it[0] }.findAll { k, v -> v > 1 }
@@ -180,7 +211,9 @@ def discoverReads() {
         error "ERROR: Duplicate sample IDs: ${dups.keySet().join(', ')}"
     }
 
-    return samples.sort { it[0] }.collect { id, r1, r2 -> [[id: id], r1, r2] }
+    return samples.sort { it[0] }.collect { id, r1, r2 ->
+        r2 ? [[id: id], r1, r2] : [[id: id, single_end: true], r1, null]
+    }
 }
 
 workflow {
@@ -192,18 +225,24 @@ workflow {
     // 1. Discover input reads — scan for *_R1_*.fastq.gz and auto-derive R2
     def samples = discoverReads()
 
-    log.info "Detected ${samples.size()} paired-end samples"
+    def n_se = samples.count { it[0].single_end }
+    log.info "Detected ${samples.size() - n_se} paired-end samples" + (n_se ? " and ${n_se} single-end samples" : "")
     log.info "Mode: ${params.coassembly ? 'co-assembly' : 'per-sample assembly'}"
 
-    // Create channel of [meta, r1, r2] tuples
+    // [meta, r1, r2] tuples; single-end samples carry meta.single_end and no r2.
+    // From clumpify on, a paired sample is one interleaved file and a
+    // single-end sample one plain file, so most steps take either; those that
+    // need pairs (bbmerge's ecco and merging, metaSPAdes) see paired samples only.
+    def isSE = { it[0].single_end as boolean }
     ch_raw_reads = Channel.fromList(samples)
 
     // ======================================================================
     // 2. Preprocessing (per-sample)
     // ======================================================================
 
-    CLUMPIFY(ch_raw_reads)
-    FILTER_BY_TILE(CLUMPIFY.out.reads)
+    CLUMPIFY(ch_raw_reads.filter { !isSE(it) })
+    CLUMPIFY_SE(ch_raw_reads.filter(isSE).map { meta, r1, r2 -> [meta, r1] })
+    FILTER_BY_TILE(CLUMPIFY.out.reads.mix(CLUMPIFY_SE.out.reads))
     BBDUK_TRIM(FILTER_BY_TILE.out.reads)
     BBDUK_FILTER(BBDUK_TRIM.out.reads)
 
@@ -222,8 +261,9 @@ workflow {
     // 3. Error correction (per-sample)
     // ======================================================================
 
-    ERROR_CORRECT_ECCO(ch_filtered)
-    ERROR_CORRECT_ECC(ERROR_CORRECT_ECCO.out.reads)
+    // ecco corrects from pair overlaps; single-end samples skip it.
+    ERROR_CORRECT_ECCO(ch_filtered.filter { !isSE(it) })
+    ERROR_CORRECT_ECC(ERROR_CORRECT_ECCO.out.reads.mix(ch_filtered.filter(isSE)))
     ERROR_CORRECT_TADPOLE(ERROR_CORRECT_ECC.out.reads)
 
     ch_corrected = ERROR_CORRECT_TADPOLE.out.reads
@@ -245,11 +285,15 @@ workflow {
     // 5. Read merging (per-sample)
     // ======================================================================
 
-    MERGE_READS(ch_for_merge)
-    QUALITY_TRIM(MERGE_READS.out.unmerged)
+    // Single-end samples have nothing to merge: all their reads go straight to
+    // quality trimming and on to the assemblers as single reads.
+    MERGE_READS(ch_for_merge.filter { !isSE(it) })
+    QUALITY_TRIM(MERGE_READS.out.unmerged.mix(ch_for_merge.filter(isSE)))
 
     ch_merged   = MERGE_READS.out.merged
-    ch_qtrimmed = QUALITY_TRIM.out.reads
+    ch_qtrimmed = QUALITY_TRIM.out.reads.filter { !isSE(it) }
+    ch_se_reads = QUALITY_TRIM.out.reads.filter(isSE)
+    ch_pe_normalized = ch_normalized.filter { !isSE(it) }
 
     // ======================================================================
     // 6. Assembly
@@ -263,6 +307,7 @@ workflow {
         def coasm_meta = [id: 'coassembly']
 
         ch_coasm_input = ch_merged.map   { meta, reads -> [reads, 'merged'] }
+            .mix(ch_se_reads.map { meta, reads -> [reads, 'merged'] })
             .mix(ch_qtrimmed.map { meta, reads -> [reads, 'qtrimmed'] })
             .toList()
             .map { items ->
@@ -271,7 +316,9 @@ workflow {
                 [coasm_meta, m, q]
             }
 
-        ch_coasm_normalized = ch_normalized.map { meta, reads -> reads }.toList()
+        // metaSPAdes takes paired-end reads only; with no paired samples it is skipped.
+        ch_coasm_normalized = ch_pe_normalized.map { meta, reads -> reads }.toList()
+            .filter { files -> files }
             .map { files -> [coasm_meta, files] }
 
         ch_assembly_contigs = Channel.empty()
@@ -324,8 +371,10 @@ workflow {
     } else {
         // Per-sample assembly mode (default)
 
+        // A single-end sample's reads go in as single reads, with no paired library.
         ch_assembly_input = ch_merged.join(ch_qtrimmed)
             .map { meta, merged, qtrimmed -> [meta, merged, qtrimmed] }
+            .mix(ch_se_reads.map { meta, reads -> [meta, reads, []] })
 
         ch_assembly_contigs = Channel.empty()
 
@@ -342,7 +391,7 @@ workflow {
             ch_assembly_contigs = ch_assembly_contigs.mix(ASSEMBLE_SPADES.out.contigs)
         }
         if (params.run_metaspades) {
-            ASSEMBLE_METASPADES(ch_normalized)
+            ASSEMBLE_METASPADES(ch_pe_normalized)
             ch_assembly_contigs = ch_assembly_contigs.mix(ASSEMBLE_METASPADES.out.contigs)
         }
 

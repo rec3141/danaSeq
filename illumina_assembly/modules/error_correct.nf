@@ -52,7 +52,7 @@ process ERROR_CORRECT_ECC {
         out="${meta.id}.eccc.fq.gz" \\
         ecc passes=4 reorder \\
         ow=t \\
-        t=${task.cpus}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
 
     if [ ! -s "${meta.id}.eccc.fq.gz" ]; then
         echo "[ERROR] Error correction (ecc) produced empty output for ${meta.id}" >&2
@@ -83,7 +83,7 @@ process ERROR_CORRECT_TADPOLE {
         ecc k=62 ordered \\
         prefilter=2 prepasses=auto \\
         ow=t \\
-        t=${task.cpus}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
 
     if [ ! -s "${meta.id}.ecct.fq.gz" ]; then
         echo "[ERROR] Error correction (tadpole ecc) produced empty output for ${meta.id}" >&2
