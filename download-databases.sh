@@ -759,31 +759,47 @@ download_kaiju() {
     echo "  Use with: --kaiju_db ${db_path}"
 }
 
+# MacSyFinder 2.1.4 reads only model definitions in grammar vers="2.0", and
+# defense-finder (every 2.x and 3.0.0) pins macsyfinder 2.1.4.* in the shared
+# dana-mag-genomic env. TXSScan from 1.1.4 and CONJScan from 2.0.2 are written in
+# grammar 2.1, which 2.1.4 rejects ("has not the right version"), so pin the
+# last 2.0-grammar releases.
+MACSYFINDER_MODELS=(TXSScan==1.1.3 CONJScan==2.0.1)
+
 download_macsyfinder() {
     local db_path="${DB_DIR}/macsyfinder_models"
     if [ -d "${db_path}/TXSScan" ] && [ -d "${db_path}/CONJScan" ]; then
-        echo "[INFO] MacSyFinder models already exist at ${db_path}"
-        echo "  Delete ${db_path} and re-run to force re-download."
-        return 0
+        if grep -rqs 'vers="2\.[1-9]' "${db_path}/TXSScan/definitions" "${db_path}/CONJScan/definitions"; then
+            echo "[INFO] MacSyFinder models at ${db_path} use a definition grammar MacSyFinder 2.1.4 cannot read;"
+            echo "  replacing them with ${MACSYFINDER_MODELS[*]}"
+            rm -rf "${db_path}/TXSScan" "${db_path}/CONJScan"
+        else
+            echo "[INFO] MacSyFinder models already exist at ${db_path}"
+            echo "  Delete ${db_path} and re-run to force re-download."
+            return 0
+        fi
     fi
 
     echo ""
     echo "[INFO] Downloading MacSyFinder models (~50 MB)..."
-    echo "  Models: TXSScan (20 secretion systems), CONJScan (17 conjugation systems)"
+    echo "  Models: ${MACSYFINDER_MODELS[*]} (secretion systems, conjugation systems)"
     echo "  Destination: ${db_path}"
 
     mkdir -p "${db_path}"
+    local model
     if $USE_CONTAINER; then
-        container_run macsydata install --target /data/db/macsyfinder_models TXSScan || return 1
-        container_run macsydata install --target /data/db/macsyfinder_models CONJScan || return 1
+        for model in "${MACSYFINDER_MODELS[@]}"; do
+            container_run macsydata install --target /data/db/macsyfinder_models "${model}" || return 1
+        done
     else
         local macsydata_bin="${ENV_DIR}/dana-mag-genomic/bin/macsydata"
         if [ ! -x "${macsydata_bin}" ]; then
             echo "[ERROR] MacSyFinder not installed. Run ./install.sh first or use --docker/--apptainer." >&2
             return 1
         fi
-        "${macsydata_bin}" install --target "${db_path}" TXSScan || return 1
-        "${macsydata_bin}" install --target "${db_path}" CONJScan || return 1
+        for model in "${MACSYFINDER_MODELS[@]}"; do
+            "${macsydata_bin}" install --target "${db_path}" "${model}" || return 1
+        done
     fi
     echo "[SUCCESS] MacSyFinder models downloaded to ${db_path}"
     echo "  Use with: --macsyfinder_models ${db_path}"
