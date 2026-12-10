@@ -489,6 +489,10 @@ process MACSYFINDER {
 
     if [ \$msf_exit -ne 0 ]; then
         echo "[ERROR] MacSyFinder exited with code \$msf_exit; no results stored" >&2
+        if grep -rqs 'vers="2\\.[1-9]' "${models_dir}"/*/definitions; then
+            echo "[ERROR] ${models_dir} holds model definitions in a grammar newer than this MacSyFinder reads;" >&2
+            echo "  run ./download-databases.sh --macsyfinder to install the pinned TXSScan and CONJScan releases" >&2
+        fi
         exit \$msf_exit
     fi
     if [ ! -d msf_out ]; then
