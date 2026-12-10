@@ -9,7 +9,7 @@ dependencies:
   - samtools>=1.17
   - minimap2=2.31
   - coverm
-  - bbmap>=39.12
+  - bbmap>=40.06  # 40.05 livelocks building its index (IndexMaker4)
   - pigz
   - metamdbg=1.4
   - myloasm=0.7.0

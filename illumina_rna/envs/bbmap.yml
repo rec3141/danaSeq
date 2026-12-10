@@ -3,7 +3,7 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - bbmap>=39.0
+  - bbmap>=40.06  # 40.05 livelocks building its index (IndexMaker4)
   - samtools>=1.10
   - fastqc>=0.12
   - strobealign>=0.13
