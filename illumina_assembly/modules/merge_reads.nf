@@ -25,7 +25,7 @@ process MERGE_READS {
         ihist=ihist_merge.txt \\
         prefilter=2 \\
         ow=t \\
-        t=${task.cpus}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ' interleaved=t'}
 
     if [ ! -s "${meta.id}.merged.fq.gz" ]; then
         echo "[WARNING] No merged reads for ${meta.id}" >&2
@@ -61,7 +61,7 @@ process QUALITY_TRIM {
         minlen=${params.min_readlen} \\
         ordered \\
         ow=t \\
-        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ' interleaved=t'}
 
     if [ ! -s "${meta.id}.qtrimmed.fq.gz" ]; then
         echo "[WARNING] Quality trimming produced empty output for ${meta.id}" >&2
