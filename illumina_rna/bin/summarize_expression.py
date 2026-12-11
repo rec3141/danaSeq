@@ -225,17 +225,23 @@ def load_contig_embedding(viz_dir, contig_index):
     for f in parts:
         with op(f) as fh:
             c = json.load(fh)
-        nums = np.cumsum(np.asarray(c["ids"], dtype=np.int64))
+        # A null id_encoding means the ids are listed as strings (e.g. MEGAHIT's
+        # k141_123); otherwise they are delta-encoded integers.
+        if enc is None:
+            ids = c["ids"]
+        else:
+            ids = [f"{enc['prefix']}{int(n):0{enc['width']}d}"
+                   for n in np.cumsum(np.asarray(c["ids"], dtype=np.int64))]
         cols = c["columns"]
         tx, ty = cols["tsne_x"], cols["tsne_y"]
-        for k, n in enumerate(nums):
-            i = contig_index.get(f"{enc['prefix']}{int(n):0{enc['width']}d}")
+        for k, cid in enumerate(ids):
+            i = contig_index.get(cid)
             if i is None or tx[k] is None or ty[k] is None:
                 continue
             x[i], y[i] = tx[k], ty[k]
             hit += 1
             for col in tax_cols:
-                v = cols.get(col, [None] * len(nums))[k]
+                v = cols.get(col, [None] * len(ids))[k]
                 if isinstance(v, int) and col in vocab:
                     v = vocab[col][v] if 0 <= v < len(vocab[col]) else ""
                 tax[col][i] = v or ""
