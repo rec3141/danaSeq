@@ -1,8 +1,8 @@
 {
   "image": "danaseq-mag-analysis-gpu",
-  "digest": "sha256:01cb38fe0cf64c6a5fac410e2e84e857556dc9dce7065dd4493596f339daa997",
-  "commit": "9f6f5f017ec77fa8eccda5623d1d88b808e79567",
-  "built": "2026-12-10T22:38:47Z",
-  "sif": "oras://ghcr.io/rec3141/danaseq-mag-analysis-gpu:sif-9f6f5f017ec77fa8eccda5623d1d88b808e79567",
-  "sif_sha256": "f5fec6f3a90cb7812e291ef969d00cbc76bbc89a3e8d934ee927a1d6d31411cb"
+  "digest": "sha256:489f4810f1d5ce28255b35ce84b52fc2be6ba0de0c004ecac5f07c90ae494a51",
+  "commit": "a769e7e518413797134aea043b615256b85fc6b6",
+  "built": "2026-12-10T23:23:34Z",
+  "sif": "oras://ghcr.io/rec3141/danaseq-mag-analysis-gpu:sif-a769e7e518413797134aea043b615256b85fc6b6",
+  "sif_sha256": "5cc3330d162bb13c282d40c727863ee015f9ac985fc0d628b0056d2e738ad0da"
 }
