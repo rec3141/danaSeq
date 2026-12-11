@@ -1,8 +1,8 @@
 {
   "image": "danaseq-mag-analysis",
-  "digest": "sha256:2f4dc51cd50fddb024ecf39a3427e9d51e2b55e34bcef73fd1770aba4bd46a1a",
-  "commit": "9f6f5f017ec77fa8eccda5623d1d88b808e79567",
-  "built": "2026-12-10T22:38:47Z",
-  "sif": "oras://ghcr.io/rec3141/danaseq-mag-analysis:sif-9f6f5f017ec77fa8eccda5623d1d88b808e79567",
-  "sif_sha256": "7a149a68c0c9ea6d54b3e25704b1ca895318df7c78fadb853a9da93b8c83fa2d"
+  "digest": "sha256:17fcb563db54c8fb839d86412e183a33a8beee8caef686ecbb6d140ad7e8326f",
+  "commit": "a769e7e518413797134aea043b615256b85fc6b6",
+  "built": "2026-12-10T23:23:34Z",
+  "sif": "oras://ghcr.io/rec3141/danaseq-mag-analysis:sif-a769e7e518413797134aea043b615256b85fc6b6",
+  "sif_sha256": "2159ae82cf20ed89b69565c90bdcc4cf4cbc7d792fecaaa63d8153f4040b84fd"
 }
