@@ -148,7 +148,7 @@ process ASSEMBLE_METASPADES {
     tag "${meta.id}"
     label 'process_high'
     conda "${projectDir}/conda-envs/dana-illumina-mag-spades"
-    publishDir { "${params.outdir}/assembly/${meta.id}" }, mode: 'copy', pattern: '*.fasta'
+    publishDir { "${params.outdir}/assembly/${meta.id}" }, mode: 'copy', pattern: '*.{fasta,gfa.gz,paths.gz}'
     storeDir { params.store_dir ? "${params.store_dir}/assembly/${meta.id}" : null }
 
     input:
@@ -156,6 +156,8 @@ process ASSEMBLE_METASPADES {
 
     output:
     tuple val(meta), path("${meta.id}.metaspades.fasta"), emit: contigs
+    // The assembly graph, and the path of each contig through it, for work on repeats and mixed bins.
+    tuple val(meta), path("${meta.id}.metaspades.gfa.gz"), path("${meta.id}.metaspades.contigs.paths.gz"), emit: graph, optional: true
 
     script:
     def mem_gb = task.memory ? (task.memory.toGiga()) : 250
@@ -185,6 +187,14 @@ process ASSEMBLE_METASPADES {
         touch "${meta.id}.metaspades.fasta"
     else
         cp spadesmeta_out/contigs.fasta "${meta.id}.metaspades.fasta"
+        if [ -s spadesmeta_out/assembly_graph_with_scaffolds.gfa ] && [ -s spadesmeta_out/contigs.paths ]; then
+            gzip -c spadesmeta_out/assembly_graph_with_scaffolds.gfa > "${meta.id}.metaspades.gfa.gz"
+            gzip -c spadesmeta_out/contigs.paths > "${meta.id}.metaspades.contigs.paths.gz"
+        else
+            for f in assembly_graph_with_scaffolds.gfa contigs.paths; do
+                [ -s "spadesmeta_out/\$f" ] || echo "[WARNING] metaSPAdes left no \$f for ${meta.id}; graph not kept" >&2
+            done
+        fi
     fi
 
     # Clean up intermediate k-mer directories
