@@ -190,6 +190,10 @@ process ASSEMBLE_METASPADES {
         if [ -s spadesmeta_out/assembly_graph_with_scaffolds.gfa ] && [ -s spadesmeta_out/contigs.paths ]; then
             gzip -c spadesmeta_out/assembly_graph_with_scaffolds.gfa > "${meta.id}.metaspades.gfa.gz"
             gzip -c spadesmeta_out/contigs.paths > "${meta.id}.metaspades.contigs.paths.gz"
+        else
+            for f in assembly_graph_with_scaffolds.gfa contigs.paths; do
+                [ -s "spadesmeta_out/\$f" ] || echo "[WARNING] metaSPAdes left no \$f for ${meta.id}; graph not kept" >&2
+            done
         fi
     fi
 
