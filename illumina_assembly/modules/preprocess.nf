@@ -166,7 +166,7 @@ process FILTER_BY_TILE {
             in="${reads}" \\
             out="${meta.id}.filtered_by_tile.fq.gz" \\
             ow=t \\
-            t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
+            t=${task.cpus}${meta.single_end ? ' interleaved=f' : ' interleaved=t'}
         fbt_exit=\$?
         set -e
         if [ \$fbt_exit -ne 0 ] || [ ! -s "${meta.id}.filtered_by_tile.fq.gz" ]; then
@@ -206,7 +206,7 @@ process BBDUK_TRIM {
         ref=adapters \\
         ftm=5 ordered \\
         ow=t \\
-        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ' interleaved=t'}
 
     if [ ! -s "${meta.id}.trimmed.fq.gz" ]; then
         echo "[ERROR] bbduk trim produced empty output for ${meta.id}" >&2
@@ -240,7 +240,7 @@ process BBDUK_FILTER {
         entropy=0.95 \\
         ordered cardinality \\
         ow=t \\
-        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ' interleaved=t'}
 
     if [ ! -s "${meta.id}.filtered.fq.gz" ]; then
         echo "[ERROR] bbduk filter produced empty output for ${meta.id}" >&2
@@ -276,7 +276,7 @@ process REMOVE_HUMAN {
         outu="${meta.id}.nohuman.fq.gz" \\
         outm="${meta.id}.human_contam.fq.gz" \\
         path="${params.human_ref}" \\
-        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ''}
+        t=${task.cpus}${meta.single_end ? ' interleaved=f' : ' interleaved=t'}
 
     if [ ! -s "${meta.id}.nohuman.fq.gz" ]; then
         echo "[ERROR] Human removal produced empty output for ${meta.id}" >&2
