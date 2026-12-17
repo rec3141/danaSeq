@@ -131,7 +131,7 @@ process REMOVE_PRIMERS {
     tag "${meta.id}"
     cpus 1
     conda "${projectDir}/envs/python.yml"
-    publishDir "${params.outdir}/trimmed", mode: 'copy', pattern: "*_cutadapt.log", enabled: !params.store_dir
+    publishDir "${params.outdir}/trimmed", mode: 'copy', pattern: "*_cutadapt*.log", enabled: !params.store_dir
     storeDir params.store_dir ? "${params.store_dir}/trimmed" : null
 
     input:
@@ -142,8 +142,11 @@ process REMOVE_PRIMERS {
     // as observed rather than declared. It rides along with the reads so error
     // models and truncation can be grouped per assay without a second pass over
     // the logs (issue #7).
-    tuple val(meta), path("${meta.id}_R1.trimmed.fastq.gz"), path("${meta.id}_R2.trimmed.fastq.gz"), env('ASSAY'), emit: reads
+    // READTHROUGH is the share (0-1) of R1 and of R2 reads that ran through into
+    // the opposite primer, "fwd,rev". AUTO_TRIM leaves those ends untruncated.
+    tuple val(meta), path("${meta.id}_R1.trimmed.fastq.gz"), path("${meta.id}_R2.trimmed.fastq.gz"), env('ASSAY'), env('READTHROUGH'), emit: reads
     path("${meta.id}_cutadapt.log"), emit: log
+    path("${meta.id}_cutadapt_3prime.log"), emit: log_3prime
 
     script:
     """
@@ -175,10 +178,54 @@ process REMOVE_PRIMERS {
         --pair-filter=\$PAIR_FILTER \\
         -j ${task.cpus} \\
         -e ${params.primer_error_rate} \\
-        -o ${meta.id}_R1.trimmed.fastq.gz \\
-        -p ${meta.id}_R2.trimmed.fastq.gz \\
+        -o ${meta.id}_R1.5prime.fastq.gz \\
+        -p ${meta.id}_R2.5prime.fastq.gz \\
         ${r1} ${r2} \\
         > ${meta.id}_cutadapt.log 2>&1
+
+    # Second pass: primer read-through at the 3' end. An amplicon shorter than
+    # the reads leaves each read running on through the opposite primer, the
+    # adapter, the index and poly-G. That tail has to go before denoising:
+    # mergePairs(trimOverhang) only clips it from the merged sequence, after
+    # dada() has already dereplicated whole reads, and a noisy tail makes nearly
+    # every read unique and collapses the sample to a handful of ASVs. R1 ends in
+    # the reverse primer's reverse complement, R2 in the forward primer's.
+    # A separate pass, so the 5' pass, its --discard-untrimmed and the log the
+    # assay is read from stay as they are: a 3' match alone never keeps a pair.
+    # --minimum-length 1 drops pairs trimmed to nothing (primer dimers), which
+    # would otherwise reach FILTER_TRIM and AUTO_TRIM as empty records.
+    ARGS3=""
+    if [ -s "${primer_rev}" ]; then
+        readthrough_adapters.py "${primer_rev}" r1_3prime.fa --min-overlap ${params.readthrough_min_overlap}
+        ARGS3="\$ARGS3 -a file:r1_3prime.fa"
+    fi
+    if [ -s "${primer_fwd}" ]; then
+        readthrough_adapters.py "${primer_fwd}" r2_3prime.fa --min-overlap ${params.readthrough_min_overlap}
+        ARGS3="\$ARGS3 -A file:r2_3prime.fa"
+    fi
+    if [ -n "\$ARGS3" ]; then
+        cutadapt \$ARGS3 \\
+            --minimum-length 1 \\
+            -j ${task.cpus} \\
+            -e ${params.primer_error_rate} \\
+            -o ${meta.id}_R1.trimmed.fastq.gz \\
+            -p ${meta.id}_R2.trimmed.fastq.gz \\
+            ${meta.id}_R1.5prime.fastq.gz ${meta.id}_R2.5prime.fastq.gz \\
+            > ${meta.id}_cutadapt_3prime.log 2>&1
+        rm -f ${meta.id}_R1.5prime.fastq.gz ${meta.id}_R2.5prime.fastq.gz
+    else
+        mv ${meta.id}_R1.5prime.fastq.gz ${meta.id}_R1.trimmed.fastq.gz
+        mv ${meta.id}_R2.5prime.fastq.gz ${meta.id}_R2.trimmed.fastq.gz
+        echo "no primer on either end to trim as read-through" > ${meta.id}_cutadapt_3prime.log
+    fi
+    # Share (0-1) of R1 and of R2 reads that ran through into the opposite
+    # primer, from cutadapt's own counts; empty for an end it did not trim.
+    # `|| true`: grep finding nothing is not a failure, and the script runs -e.
+    share() {
+        { grep -E "Read \$1 with adapter" ${meta.id}_cutadapt_3prime.log || true; } \\
+            | sed -E 's/.*\\(([0-9.]+)%\\).*/\\1/' | awk '{ printf "%.4f", \$1 / 100 }'
+    }
+    export READTHROUGH="\$(share 1),\$(share 2)"
 
     # Winning 5' adapter, straight out of cutadapt's own per-adapter counts.
     # "none" when nothing matched — a sample with no assay must not silently
@@ -193,7 +240,7 @@ process REMOVE_PRIMERS {
                   END { print (bn == "" ? "none" : bn) }' "${meta.id}_cutadapt.log")
     export ASSAY
 
-    echo "[INFO] ${meta.id}: primer removal complete (\$ARGS), assay=\$ASSAY" >&2
+    echo "[INFO] ${meta.id}: primer removal complete (\$ARGS), assay=\$ASSAY, 3' read-through R1,R2=\$READTHROUGH" >&2
     """
 }
 

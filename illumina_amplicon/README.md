@@ -46,7 +46,7 @@ which is pip-installed from GitHub at a pinned tag:
 
 | Stage | Process | Description |
 |-------|---------|-------------|
-| 1 | REMOVE_PRIMERS | Primer trimming with cutadapt |
+| 1 | REMOVE_PRIMERS | Primer trimming with cutadapt, including read-through into the opposite primer |
 | 2 | FILTER_TRIM | Quality filtering (maxEE, truncQ, PhiX removal) |
 | 3 | LEARN_ERRORS | Per-plate error model learning |
 | 4 | DENOISE | Denoising, pair merging, per-plate chimera removal |

@@ -5,13 +5,26 @@
 | Step | Process | Tool | Description |
 |------|---------|------|-------------|
 | 1 | `DEMULTIPLEX` | Mr_Demuxy | Optional inner-barcode demultiplexing |
-| 2 | `REMOVE_PRIMERS` | cutadapt | Primer trimming (auto-selects by 16S/18S/ITS prefix) |
+| 2 | `REMOVE_PRIMERS` | cutadapt | Primer trimming (auto-selects by 16S/18S/ITS prefix), then a second pass that cuts reads at the opposite primer when the amplicon is shorter than the reads |
 | 3 | `FILTER_TRIM` | papa2 | Per-sample quality filtering (maxEE, truncQ, PhiX) |
 | 4 | `LEARN_ERRORS` | papa2 | Per-plate error model learning (LOESS) |
 | 5 | `DENOISE` | papa2 | Denoising, pair merging, per-plate chimera removal |
 | 6 | `MERGE_SEQTABS` | papa2 | Merge per-plate tables (long-format) |
 | 7 | `REMOVE_CHIMERAS` | papa2 | Chimera removal on merged data (pooled by default; `--chimera_method`) |
 | 8 | `FILTER_SEQTAB` | `filter_seqtab.py` | Length, prevalence, abundance, and depth filtering |
+
+!!! note "Amplicons shorter than the reads"
+    On short amplicons such as 18S V9 (~128 bp on 2x250), every read runs on
+    through the opposite primer, the adapter, the index and poly-G.
+    `REMOVE_PRIMERS` trims that tail as a 3' adapter (the reverse complement of
+    the other end's primer, at least `--readthrough_min_overlap` bases) before
+    filtering. Left on, it makes nearly every read unique, and denoising
+    collapses those samples to a handful of ASVs; `trimOverhang` at merging
+    only clips the tail after that has happened. An end whose reads mostly ran
+    through is then not truncated (`untruncated_ends` in
+    `quality_check/*_trunc_policy.tsv`), since its reads already end at the
+    amplicon and a fixed truncation would drop the shorter ones. The share of
+    reads trimmed per end is in `trimmed/*_cutadapt_3prime.log`.
 
 !!! note "Per-plate processing"
     Steps 3–5 run independently per plate (samples sharing PCR history).

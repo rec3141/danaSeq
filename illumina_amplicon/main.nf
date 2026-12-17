@@ -36,6 +36,8 @@ def helpMessage() {
       --primers_fwd PATH   Forward primer FASTA (overrides detection)
       --primers_rev PATH   Reverse primer FASTA (overrides detection)
       --primer_error_rate  Cutadapt error rate [default: 0.12]
+      --readthrough_min_overlap N  Min bases of the opposite primer before a read's
+                           3' end is trimmed as read-through [default: 10]
       --primer_detect_reads N  Reads sampled for primer detection [default: 500]
       --min_group_samples N    Min samples before a run/assay group is pooled [default: 3]
 
@@ -321,8 +323,8 @@ workflow {
             REMOVE_PRIMERS(ch_with_primers)
             ch_cutadapt_logs = REMOVE_PRIMERS.out.log
             ch_trimmed = REMOVE_PRIMERS.out.reads
-                .map { meta, r1, r2, assay ->
-                    [meta + [plate: plateFor(meta, r1, assay)], r1, r2]
+                .map { meta, r1, r2, assay, readthrough ->
+                    [meta + [plate: plateFor(meta, r1, assay), readthrough: readthrough], r1, r2]
                 }
         }
     } else if (params.primers_fwd && params.primers_rev) {
@@ -336,8 +338,8 @@ workflow {
         REMOVE_PRIMERS(ch_with_primers)
         ch_cutadapt_logs = REMOVE_PRIMERS.out.log
         ch_trimmed = REMOVE_PRIMERS.out.reads
-            .map { meta, r1, r2, assay ->
-                [meta + [plate: plateFor(meta, r1, assay)], r1, r2]
+            .map { meta, r1, r2, assay, readthrough ->
+                [meta + [plate: plateFor(meta, r1, assay), readthrough: readthrough], r1, r2]
             }
     } else {
         // Detection runs whatever happens to the reads afterwards. It answers two
@@ -416,11 +418,11 @@ workflow {
 
         ch_trimmed = REMOVE_PRIMERS.out.reads
             .combine(ch_assay_of)
-            .map { meta, r1, r2, assay, assay_of ->
+            .map { meta, r1, r2, assay, readthrough, assay_of ->
                 // cutadapt reports no winning adapter when R1 is the end that was
                 // already trimmed, so fall back to the key the set resolved.
                 def key = meta.assay ?: (assay && assay != 'none' ? assay : assay_of[meta.id])
-                [meta + [plate: plateFor(meta, r1, key)], r1, r2]
+                [meta + [plate: plateFor(meta, r1, key), readthrough: readthrough], r1, r2]
             }
             .mix(ch_routed.keep.map { meta, r1, r2, _do_trim, assay_of ->
                 def key = meta.assay ?: assay_of[meta.id]
@@ -743,6 +745,7 @@ workflow {
                     parameters          : [
                         skip_primer_removal  : params.skip_primer_removal,
                         primer_error_rate    : params.primer_error_rate,
+                        readthrough_min_overlap : params.readthrough_min_overlap,
                         // added on main while this branch was open — a manifest that omits
                         // a parameter is the same failure as one that reports a stale version
                         primer_detect_reads  : params.primer_detect_reads,
