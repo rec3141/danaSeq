@@ -147,15 +147,24 @@ include { BUNDLE_VIZ_SITE }  from './modules/shiny'
 // one sample per group fits a parametric error model on as few as ~1.4k reads,
 // and picks a truncation length from one sample's ragged length distribution.
 //
-// The grouping is recoverable. SRA rewrites the read identifier, but
-// fasterq-dump keeps the submitter's original name in field 2:
+// The grouping is recoverable from the Illumina read name,
+// instrument:run:flowcell:lane:tile:x:y, whose first four fields are exactly the
+// unit DADA2 wants an error model for. Where it sits depends on where the reads
+// came from:
 //
-//   @SRR38958117.1 M04437:232:000000000-BNWCH:1:1101:16513:1933 length=251
-//                  └── instrument:run:flowcell:lane ──┘
+//   raw bcl2fastq:  @A01426:955:HJWTHDRX5:2:2101:22471:1329 1:N:0:GTCCTTGA+ACTCTCCA
+//                    └── read name (field 1) ──────────┘ └── comment: read:filtered:control:index
+//   SRA:            @SRR38958117.1 M04437:232:000000000-BNWCH:1:1101:16513:1933 length=251
+//                                  └── original read name (field 2) ──────────┘
 //
-// which is exactly the unit DADA2 wants an error model for. Present in 822/822
-// runs across every dataset checked (NCBI and DDBJ), but it depends on the
-// submitter having uploaded original names, so this always falls back.
+// SRA rewrites the identifier but fasterq-dump keeps the submitter's original
+// name in field 2 (822/822 runs across every dataset checked, NCBI and DDBJ), and
+// raw reads carry it as the identifier itself. Field 2 is checked first, then
+// field 1, and each only counts if it is shaped like a read name: the raw
+// comment `1:N:0:<index>` also splits on colons, and taken as a run id it puts
+// every sample in a group of its own (each index is one sample). Neither shaped
+// like a read name — SRA without original names — falls back to the
+// accession/plate split.
 def runIdFromReads(reads) {
     try {
         // Indexable unless it is a single path: asking "is it an array?" needs
@@ -168,15 +177,20 @@ def runIdFromReads(reads) {
         def line = new BufferedReader(new InputStreamReader(stream)).readLine()
         stream.close()
         if (!line) return null
-        def fields = line.trim().split(/\s+/)
-        if (fields.size() < 2) return null
-        def parts = fields[1].split(':')
-        // instrument:run:flowcell:lane — anything shorter isn't an Illumina header
-        if (parts.size() < 4) return null
-        // The group name becomes part of a filename (e.g. <plate>_errF.pkl), and
-        // Nextflow escapes colons in paths, which then don't resolve. Keep it
-        // filesystem-safe while still readable as instrument_run_flowcell_lane.
-        return parts[0..3].join(':').replaceAll(/[^A-Za-z0-9._-]/, '_')
+        def fields = line.trim().replaceFirst(/^@/, '').split(/\s+/)
+        def candidates = fields.size() > 1 ? [fields[1], fields[0]] : [fields[0]]
+        for (name in candidates) {
+            def parts = name.split(':')
+            // instrument:run:flowcell:lane:tile:x:y, with a numeric run and lane.
+            // The bcl2fastq comment (1:N:0:<index>) has four fields and fails this.
+            if (parts.size() >= 7 && parts[1] ==~ /\d+/ && parts[3] ==~ /\d+/) {
+                // The group name becomes part of a filename (e.g. <plate>_errF.pkl),
+                // and Nextflow escapes colons in paths, which then don't resolve. Keep
+                // it filesystem-safe while still readable as instrument_run_flowcell_lane.
+                return parts[0..3].join(':').replaceAll(/[^A-Za-z0-9._-]/, '_')
+            }
+        }
+        return null
     }
     catch (Exception e) {
         return null

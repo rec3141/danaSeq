@@ -37,6 +37,7 @@ on:
       - 'nanopore_live/bin/watch_for_completion.sh'
       - 'nanopore_live/run-realtime.sh'
       - 'illumina_amplicon/run-illumina-amplicon.sh'
+      - 'illumina_amplicon/main.nf'
       - 'illumina_amplicon/bin/auto_trim.py'
       - 'illumina_amplicon/bin/readthrough_adapters.py'
       - 'illumina_amplicon/modules/primers.nf'
@@ -80,6 +81,7 @@ on:
       - 'nanopore_live/bin/watch_for_completion.sh'
       - 'nanopore_live/run-realtime.sh'
       - 'illumina_amplicon/run-illumina-amplicon.sh'
+      - 'illumina_amplicon/main.nf'
       - 'illumina_amplicon/bin/auto_trim.py'
       - 'illumina_amplicon/bin/readthrough_adapters.py'
       - 'illumina_amplicon/modules/primers.nf'
@@ -276,6 +278,9 @@ jobs:
 
       - name: Run nanopore_assembly regressions
         run: python3 tests/test_nanopore_assembly_highs.py -v
+
+      - name: Run amplicon run-id regressions
+        run: python3 tests/test_amplicon_run_id.py -v
 
       - name: Run MAG taxVAMB and GTDB-Tk gate regressions
         run: python3 tests/test_mag_vamb_tax_and_gtdbtk_gate.py -v
