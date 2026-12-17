@@ -1,8 +1,8 @@
 {
   "image": "danaseq-illumina-amplicon",
-  "digest": "sha256:3465fa06bbe9d87c25abef4bcf2d49e1837bc70823ec22a126c6c713d8f2b462",
-  "commit": "c4a05b725fe31cc238efdaa36bdb34c3431be3e4",
-  "built": "2026-12-17T19:50:12Z",
-  "sif": "oras://ghcr.io/rec3141/danaseq-illumina-amplicon:sif-c4a05b725fe31cc238efdaa36bdb34c3431be3e4",
-  "sif_sha256": "ddc279c5156ddbfd8fadb402271f7e7bfa37a37f39b8cd282e3ccb0a2cfce286"
+  "digest": "sha256:8a19ec2f4236b4ec7486b81c6c3e962d3d1dfb5198491a539f8283afc5759dbc",
+  "commit": "02153c0fac65c27c9f6401a40057edc2ffadca1f",
+  "built": "2026-12-17T20:00:48Z",
+  "sif": "oras://ghcr.io/rec3141/danaseq-illumina-amplicon:sif-02153c0fac65c27c9f6401a40057edc2ffadca1f",
+  "sif_sha256": "b323baa9459843811a45d9dce3df03854460802009b3736d0dbae94e5f1ff80c"
 }
