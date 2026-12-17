@@ -29,11 +29,20 @@ process AUTO_TRIM {
 
     script:
     def plate_id = meta.id
+    // Share of each end's reads REMOVE_PRIMERS trimmed at the opposite primer
+    // ("fwd,rev"). An end that mostly ran through is not truncated; absent when
+    // primers were not removed here, which keeps quality-based truncation.
+    // split(',', -1), not tokenize: ",0.99" (only R2 trimmed) must keep its
+    // empty first field rather than shift R2's share onto R1.
+    def rt = (meta.readthrough ?: '').split(',', -1) as List
+    def rt_args = (rt.size() > 0 && rt[0] ? "--readthrough-fwd ${rt[0]} " : '') +
+                  (rt.size() > 1 && rt[1] ? "--readthrough-rev ${rt[1]} " : '')
     // bin/auto_trim.py, vendored from the microscape package's quality.py when
     // that package was retired. It was the only command the pipeline used from
     // it, and keeping it here means the truncation logic lives in one place.
     """
     auto_trim.py "." \\
+        ${rt_args}\\
         --min-quality ${params.auto_trim_min_quality} \\
         --min-length ${params.auto_trim_min_length} \\
         --output ${plate_id}_auto_trim.tsv \\
@@ -184,7 +193,16 @@ def pick(vals):
     lo = int(i); hi = min(lo + 1, len(v) - 1)
     return int(round(v[lo] + (i - lo) * (v[hi] - v[lo])))
 
-raw_fwd, raw_rev = pick([r[1] for r in rows]), pick([r[2] for r in rows])
+# 0 is "no truncation": AUTO_TRIM returns it for an end whose reads stop at the
+# amplicon because REMOVE_PRIMERS trimmed them at the opposite primer. It is not
+# a length and cannot enter a percentile. The end stays off when most of the
+# group's samples are off; otherwise the samples that do have a truncation pick
+# it, and the reads of the ones that were off are cut to it like the rest.
+def pick_end(vals):
+    on = [v for v in vals if v > 0]
+    return 0 if len(on) * 2 < len(vals) else pick(on)
+
+raw_fwd, raw_rev = pick_end([r[1] for r in rows]), pick_end([r[2] for r in rows])
 
 # The --auto_trim_min_length floor (issue #4) is applied once, by auto-trim,
 # against the quality position and under that sample's length cap. It is
@@ -196,18 +214,22 @@ raw_fwd, raw_rev = pick([r[1] for r in rows]), pick([r[2] for r in rows])
 # Cap by the same percentile over read lengths that picked the truncation, as a
 # backstop against a group whose reads cannot carry the pooled choice.
 cap_fwd, cap_rev = pick([r[3] for r in rows]), pick([r[4] for r in rows])
-fwd = min(raw_fwd, cap_fwd)
-rev = min(raw_rev, cap_rev)
+fwd = min(raw_fwd, cap_fwd) if raw_fwd > 0 else 0
+rev = min(raw_rev, cap_rev) if raw_rev > 0 else 0
 
 # How many samples are being truncated PAST their own quality cliff, and so will
-# lose reads purely because of the group they landed in.
-past = [r[0] for r in rows if r[1] < fwd or r[2] < rev]
+# lose reads purely because of the group they landed in. A sample whose end is
+# off (0) has no cliff, but truncating it still drops its reads shorter than the
+# group's value, so it counts too.
+def past_own(own, group):
+    return group > 0 and (own == 0 or own < group)
+past = [r[0] for r in rows if past_own(r[1], fwd) or past_own(r[2], rev)]
 
 # Truncating past a sample's own READ LENGTH is a different failure: it is not a
 # trade, it is a guaranteed zero for that sample. Fail loudly when it would take
 # the whole group, rather than emitting an empty table that looks like a primer
 # or metadata problem downstream.
-past_len = [r[0] for r in rows if r[3] < fwd or r[4] < rev]
+past_len = [r[0] for r in rows if (fwd and r[3] < fwd) or (rev and r[4] < rev)]
 if len(past_len) == len(rows):
     raise SystemExit(
         "TRUNC_POLICY: %s truncates fwd=%d rev=%d past the read length of all %d "
@@ -223,7 +245,8 @@ if len(past_len) == len(rows):
 # merge, samples fall under min_reads, and the run returns a smaller table that
 # looks fine. Check it here, before denoising, not by counting missing samples
 # afterwards.
-span = fwd + rev
+# An untruncated end spans as far as its reads go.
+span = (fwd or cap_fwd) + (rev or cap_rev)
 floor_need = min_seq_len + min_overlap      # structural: shorter cannot merge at all
 frag_need = (expected + min_overlap) if expected > 0 else 0
 frag_warn = ""
@@ -242,10 +265,13 @@ with open(plate + "_trunc_policy.tsv", "w") as out:
     out.write("n_samples\\t%d\\n" % len(rows))
     out.write("trunc_len_fwd_applied\\t%d\\n" % fwd)
     out.write("trunc_len_rev_applied\\t%d\\n" % rev)
+    # 0 above means no truncation: the end's reads stop at the amplicon.
+    out.write("untruncated_ends\\t%s\\n" % (",".join(
+        e for e, v in (("fwd", fwd), ("rev", rev)) if v == 0) or "none"))
     out.write("read_len_cap_fwd\\t%d\\n" % cap_fwd)
     out.write("read_len_cap_rev\\t%d\\n" % cap_rev)
     out.write("capped_by_read_len\\t%s\\n"
-              % str(raw_fwd > cap_fwd or raw_rev > cap_rev).lower())
+              % str(bool((raw_fwd and raw_fwd > cap_fwd) or (raw_rev and raw_rev > cap_rev))).lower())
     out.write("samples_truncated_past_own\\t%d\\n" % len(past))
     out.write("samples_truncated_past_read_len\\t%d\\n" % len(past_len))
     out.write("span_fwd_plus_rev\\t%d\\n" % span)
@@ -258,11 +284,11 @@ with open(plate + "_trunc_policy.tsv", "w") as out:
               "\\ttruncated_past_own\\ttruncated_past_read_len\\n")
     for s, f, r, lf, lr in sorted(rows):
         out.write("%s\\t%d\\t%d\\t%d\\t%d\\t%s\\t%s\\n"
-                  % (s, f, r, lf, lr, str(f < fwd or r < rev).lower(),
-                     str(lf < fwd or lr < rev).lower()))
+                  % (s, f, r, lf, lr, str(past_own(f, fwd) or past_own(r, rev)).lower(),
+                     str(bool((fwd and lf < fwd) or (rev and lr < rev))).lower()))
 
-print("[INFO] Trunc policy %s for %s: fwd=%d rev=%d from %d samples (span %d)" %
-      (policy, plate, fwd, rev, len(rows), span))
+print("[INFO] Trunc policy %s for %s: fwd=%s rev=%s from %d samples (span %d)" %
+      (policy, plate, fwd or "off", rev or "off", len(rows), span))
 if frag_warn:
     print("[WARN] Trunc policy %s for %s: %s" % (policy, plate, frag_warn))
 elif expected > 0:
@@ -271,7 +297,7 @@ elif expected > 0:
 else:
     print("[INFO] Trunc policy %s for %s: overlap unchecked — no amplicon length for "
           "these primers (set --expected_amplicon_length)" % (policy, plate))
-if raw_fwd > cap_fwd or raw_rev > cap_rev:
+if (raw_fwd and raw_fwd > cap_fwd) or (raw_rev and raw_rev > cap_rev):
     print("[INFO] Trunc policy %s for %s: pooled choice fwd=%d rev=%d capped to the "
           "reads actually present (fwd=%d rev=%d)"
           % (policy, plate, raw_fwd, raw_rev, cap_fwd, cap_rev))

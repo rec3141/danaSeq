@@ -66,6 +66,32 @@ def _amplicon_lengths(lengths: List[int], floor_frac: float = 0.5) -> List[int]:
     return usable if len(usable) >= max(10, 0.05 * len(lengths)) else lengths
 
 
+# Share of an end's reads trimmed at the opposite primer above which the end is
+# not truncated at all.
+READTHROUGH_SHARE = 0.5
+
+
+def _truncation_off(readthrough_share: Optional[float]) -> bool:
+    """Whether an end's reads stop at the amplicon, so must not be truncated.
+
+    When the amplicon is shorter than the reads, REMOVE_PRIMERS trims each read
+    at the opposite primer, so the reads end where the amplicon ends and their
+    lengths follow the amplicon's natural length variation (18S V9 runs from
+    roughly 90 to 180 bp). Truncating such reads at any fixed length is wrong in
+    both directions: dada2 discards every read shorter than truncLen, which drops
+    whole taxa whose amplicon is short, and a truncation past the amplicon has
+    nothing left to remove. These reads need no truncation at all, as in the
+    dada2 ITS workflow; maxEE and truncQ still filter them.
+
+    The share comes from cutadapt's 3' pass rather than from the read lengths
+    seen here: once the tails are gone, nothing in the reads records how long
+    they were, and a few over-long reads would make a library of full-length
+    reads look trimmed. None (primers not removed by this pipeline) keeps the
+    quality-based truncation.
+    """
+    return readthrough_share is not None and readthrough_share > READTHROUGH_SHARE
+
+
 def _find_trunc_pos(quals_list: List[List[int]], min_q: float,
                     window: int, min_length: int = 0) -> int:
     """Find position where rolling median quality drops below threshold.
@@ -117,6 +143,8 @@ def auto_trim(
     n_reads: int = 10000,
     n_files: int = 20,
     min_length: int = 0,
+    readthrough_fwd: Optional[float] = None,
+    readthrough_rev: Optional[float] = None,
     verbose: bool = False,
 ) -> dict:
     """Analyze quality profiles and recommend truncation lengths.
@@ -131,6 +159,9 @@ def auto_trim(
         window: Rolling window size for quality smoothing.
         n_reads: Number of reads to sample.
         n_files: Maximum number of file pairs to sample from.
+        readthrough_fwd, readthrough_rev: Share (0-1) of each end's reads that
+            REMOVE_PRIMERS trimmed at the opposite primer, or None if unknown.
+            Above READTHROUGH_SHARE the end is not truncated (returned as 0).
         verbose: Print progress messages.
 
     Returns:
@@ -168,8 +199,10 @@ def auto_trim(
     fwd_quals = _read_quals(fwd_sample, n_reads)
     rev_quals = _read_quals(rev_sample, n_reads)
 
-    trunc_fwd = _find_trunc_pos(fwd_quals, min_quality, window, min_length)
-    trunc_rev = _find_trunc_pos(rev_quals, min_quality, window, min_length)
+    # 0 = no truncation, for an end whose reads stop at the amplicon.
+    off_fwd, off_rev = _truncation_off(readthrough_fwd), _truncation_off(readthrough_rev)
+    trunc_fwd = 0 if off_fwd else _find_trunc_pos(fwd_quals, min_quality, window, min_length)
+    trunc_rev = 0 if off_rev else _find_trunc_pos(rev_quals, min_quality, window, min_length)
 
     fwd_len = max(len(q) for q in fwd_quals) if fwd_quals else 0
     rev_len = max(len(q) for q in rev_quals) if rev_quals else 0
@@ -177,14 +210,19 @@ def auto_trim(
     if verbose:
         fwd_end_q = float(np.median([q[-1] for q in fwd_quals if q])) if fwd_quals else 0
         rev_end_q = float(np.median([q[-1] for q in rev_quals if q])) if rev_quals else 0
-        print(f"[INFO] Forward: len={fwd_len}, Q@end={fwd_end_q:.0f}, trunc={trunc_fwd}")
-        print(f"[INFO] Reverse: len={rev_len}, Q@end={rev_end_q:.0f}, trunc={trunc_rev}")
+        rt = lambda v: "unknown" if v is None else f"{v:.0%}"
+        print(f"[INFO] Forward: len={fwd_len}, Q@end={fwd_end_q:.0f}, "
+              f"read-through={rt(readthrough_fwd)}, trunc={trunc_fwd or 'off'}")
+        print(f"[INFO] Reverse: len={rev_len}, Q@end={rev_end_q:.0f}, "
+              f"read-through={rt(readthrough_rev)}, trunc={trunc_rev or 'off'}")
 
     return {
         "trunc_len_fwd": trunc_fwd,
         "trunc_len_rev": trunc_rev,
         "fwd_read_len": fwd_len,
         "rev_read_len": rev_len,
+        "readthrough_fwd": "" if readthrough_fwd is None else readthrough_fwd,
+        "readthrough_rev": "" if readthrough_rev is None else readthrough_rev,
         "n_reads_sampled": len(fwd_quals),
         "min_quality": min_quality,
         "min_length": min_length,
@@ -203,6 +241,10 @@ def main(argv=None):
     p.add_argument("--n-reads", type=int, default=10000)
     p.add_argument("--n-files", type=int, default=20)
     p.add_argument("--min-length", type=int, default=0)
+    p.add_argument("--readthrough-fwd", type=float, default=None,
+                   help="share (0-1) of R1 reads trimmed at the opposite primer")
+    p.add_argument("--readthrough-rev", type=float, default=None,
+                   help="share (0-1) of R2 reads trimmed at the opposite primer")
     p.add_argument("--output")
     p.add_argument("--verbose", action="store_true")
     args = p.parse_args(argv)
@@ -214,6 +256,8 @@ def main(argv=None):
         n_reads=args.n_reads,
         n_files=args.n_files,
         min_length=args.min_length,
+        readthrough_fwd=args.readthrough_fwd,
+        readthrough_rev=args.readthrough_rev,
         verbose=args.verbose,
     )
 

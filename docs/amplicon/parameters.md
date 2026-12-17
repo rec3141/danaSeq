@@ -27,6 +27,7 @@ nextflow run main.nf --help
 | `--primers_rev` | detect | Reverse primer FASTA, applied to R2 (overrides detection) |
 | `--primer_detect_reads` | `500` | Reads sampled per file when detecting primers |
 | `--primer_error_rate` | `0.12` | Cutadapt max error rate |
+| `--readthrough_min_overlap` | `10` | Bases of the opposite primer a read must end in before its 3' end is trimmed as read-through |
 
 ---
 
